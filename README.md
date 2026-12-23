@@ -4,9 +4,14 @@
 
 收录耕云导师讲词、文集及禅宗要典共 **14 部 563 篇（品）** 的 Android 离线电子书应用。
 
-- 应用下载（APK）：<https://anxiangchan.github.io/anxiangchan/AnXiangEbook.apk>
+- 安卓下载（APK）：<https://anxiangchan.github.io/anxiangchan/AnXiangEbook.apk>
+- 苹果版（iPhone / iPad 离线网页版）：<https://anxiangchan.github.io/anxiangchan/ios/>
 - 项目主页：<https://anxiangchan.github.io/anxiangchan/>
 - 更新清单：<https://anxiangchan.github.io/anxiangchan/update.json>
+
+## 苹果（iPhone / iPad）版
+
+苹果系统不允许安装 App Store 之外的安装包，苹果版提供**离线网页版（PWA）**：用 iPhone / iPad 的 Safari 打开 <https://anxiangchan.github.io/anxiangchan/ios/>，点底部「分享 → 添加到主屏幕」，即可像 App 一样全屏使用；首次打开后会自动离线缓存全部书籍（14 部 563 篇），无需联网也能阅读。书库、目录、全文搜索、高亮/划线/笔记、跨页选字复制、安祥禅日签、朗读（手机系统语音）、内置原音均与安卓版一致。
 
 ## 收录书目
 
