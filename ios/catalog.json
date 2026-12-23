@@ -1,0 +1,114 @@
+[
+ {
+  "id": "axc1",
+  "title": "安祥禅·第一集",
+  "subtitle": "耕云导师禅学讲词集（一）",
+  "group": "安祥禅",
+  "chars": 121362,
+  "chapters": 12
+ },
+ {
+  "id": "axc2",
+  "title": "安祥禅·第二集",
+  "subtitle": "耕云导师禅学讲词集（二）",
+  "group": "安祥禅",
+  "chars": 127917,
+  "chapters": 10
+ },
+ {
+  "id": "axc3",
+  "title": "安祥禅·第三集",
+  "subtitle": "耕云导师禅学讲词集（三）",
+  "group": "安祥禅",
+  "chars": 158345,
+  "chapters": 22
+ },
+ {
+  "id": "gc",
+  "title": "观潮随笔",
+  "subtitle": "世说·法尘·禅垢",
+  "group": "耕云导师文集",
+  "chars": 104583,
+  "chapters": 207
+ },
+ {
+  "id": "jiehuo",
+  "title": "耕云解惑录",
+  "subtitle": "第一集·第二集",
+  "group": "耕云导师文集",
+  "chars": 209558,
+  "chapters": 21
+ },
+ {
+  "id": "airen",
+  "title": "爱的人生",
+  "subtitle": "耕云导师著作",
+  "group": "耕云导师文集",
+  "chars": 43794,
+  "chapters": 9
+ },
+ {
+  "id": "shujian",
+  "title": "耕云书笺",
+  "subtitle": "耕云导师答复弟子问法信函",
+  "group": "耕云导师文集",
+  "chars": 70647,
+  "chapters": 46
+ },
+ {
+  "id": "shixiu",
+  "title": "安祥禅实修心要",
+  "subtitle": "恒光师兄共修开示整理",
+  "group": "安祥禅的入门与深造方法",
+  "chars": 106032,
+  "chapters": 45
+ },
+ {
+  "id": "jingang",
+  "title": "金刚经",
+  "subtitle": "姚秦三藏法师鸠摩罗什译",
+  "group": "经典",
+  "chars": 6332,
+  "chapters": 1
+ },
+ {
+  "id": "tanjing",
+  "title": "六祖坛经",
+  "subtitle": "曹溪六祖惠能大师说 门人法海录",
+  "group": "经典",
+  "chars": 24360,
+  "chapters": 10
+ },
+ {
+  "id": "xinjing",
+  "title": "心经",
+  "subtitle": "般若波罗蜜多心经·玄奘法师译",
+  "group": "经典",
+  "chars": 320,
+  "chapters": 1
+ },
+ {
+  "id": "dabeizhou",
+  "title": "大悲咒",
+  "subtitle": "千手千眼观世音菩萨广大圆满无碍大悲心陀罗尼",
+  "group": "经典",
+  "chars": 1552,
+  "chapters": 2
+ },
+ {
+  "id": "xinyao",
+  "title": "圆悟心要",
+  "subtitle": "圜悟克勤禅师心要（耕云导师开示本）",
+  "group": "经典",
+  "chars": 78731,
+  "chapters": 149
+ },
+ {
+  "id": "zhengfa",
+  "title": "正法心传",
+  "subtitle": "历代祖师心法要典",
+  "group": "经典",
+  "chars": 139905,
+  "chapters": 28
+ }
+]

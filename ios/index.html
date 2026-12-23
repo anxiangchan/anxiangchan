@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>安祥禅 · 电子书</title>
+<link rel="stylesheet" href="app.css">
+<meta name="theme-color" content="#2E6B4F">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="安祥禅">
+<meta name="format-detection" content="telephone=no">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+</head>
+<body data-theme="green">
+<div id="app">
+
+  <!-- ===== 书架 ===== -->
+  <section id="shelf" class="screen">
+    <div class="shelf-head">
+      <div class="shelf-title">安祥禅 · 电子书</div>
+      <div class="shelf-sub">静心读经 · 智慧常明</div>
+      <div class="shelf-tools">
+        <button class="chip-btn" onclick="App.openSearch()">搜索</button>
+        <button class="chip-btn" onclick="App.openSettings()">阅读设置</button>
+        <button class="chip-btn" onclick="App.openAbout()">关于</button>
+      </div>
+    </div>
+    <div id="continueCard" class="continue-card hidden" onclick="App.continueReading()">
+      <div class="cc-left">
+        <div class="cc-label">继续阅读</div>
+        <div class="cc-title" id="ccTitle">—</div>
+        <div class="cc-sub" id="ccSub">—</div>
+      </div>
+      <div class="cc-arrow">›</div>
+    </div>
+    <div id="shelfList" class="shelf-list"></div>
+    <div class="shelf-foot">所收经论仅作学习交流 · 内容已内置，无需联网<br>朗读可选手机系统语音（默认 · 离线可用）或云扬声（云扬原声 · 需联网）</div>
+  </section>
+
+  <!-- ===== 阅读器 ===== -->
+  <section id="reader" class="screen hidden">
+    <div id="readerBg">
+      <div id="bgImg"></div>
+      <div id="paperBg"></div>
+      <div id="bgTint"></div>
+    </div>
+
+    <div id="topBar" class="top-bar">
+      <button class="tb-btn" onclick="App.backToShelf()" aria-label="返回">‹</button>
+      <div class="tb-center">
+        <div id="tbBook" class="tb-book">—</div>
+        <div id="tbChapter" class="tb-chapter">—</div>
+      </div>
+      <div class="tb-actions">
+        <button class="tb-btn" onclick="App.openToc()" aria-label="目录">目录</button>
+        <button class="tb-btn" onclick="App.openSearch()" aria-label="搜索">搜索</button>
+        <button class="tb-btn" onclick="App.openNotes()" aria-label="笔记">笔记</button>
+        <button class="tb-btn tb-tts" id="btnTts" onclick="App.toggleTts()" aria-label="朗读">朗读</button>
+        <button class="tb-btn" onclick="App.openSettings()" aria-label="设置">Aa</button>
+      </div>
+    </div>
+
+    <div id="pageArea">
+      <div id="pageClip"><div id="content"></div></div>
+      <div id="ttsLayer"></div>
+      <div id="selLayer"></div>
+      <div id="coverEdge"></div>
+      <div id="tapLeft" class="tap-zone left"></div>
+      <div id="tapCenter" class="tap-zone center"></div>
+      <div id="tapRight" class="tap-zone right"></div>
+    </div>
+    <div id="selHandle" class="sel-handle" style="display:none"><i></i></div>
+    <div id="dimLayer"></div>
+
+    <div id="ttsBar" class="tts-bar hidden">
+      <div class="tts-row1">
+        <button class="tts-ctl" onclick="App.ttsPrev()">⏮</button>
+        <button class="tts-ctl main" id="ttsToggle" onclick="App.ttsToggle()">▶</button>
+        <button class="tts-ctl" onclick="App.ttsNext()">⏭</button>
+        <div class="tts-info">
+          <div id="ttsTitle" class="tts-title">朗读</div>
+          <div id="ttsMode" class="tts-mode">云扬声（云扬原声）</div>
+        </div>
+        <button class="tts-min" onclick="App.minTtsBar()" aria-label="收起播放器" title="收起">▾</button>
+        <button class="tts-close" onclick="App.stopTts()">停止</button>
+      </div>
+      <div class="tts-row2">
+        <span class="tts-rate-label">语速</span>
+        <input id="ttsRate" class="slider" type="range" min="-60" max="60" step="5" value="0" oninput="App.onTtsRateInput(this.value)" onchange="App.onTtsRateChange(this.value)">
+        <span id="ttsRateVal" class="tts-rate-val">0%</span>
+      </div>
+      <div class="tts-row3">
+        <button class="tts-chip" id="ttsAutoChip" onclick="App.toggleAutoNext()">读完续下一篇</button>
+        <button class="tts-chip" id="ttsRepeatChip" onclick="App.toggleRepeat()">单篇循环</button>
+      </div>
+    </div>
+
+    <!-- 内置原音播放条（如大悲咒：耕云导师亲诵） -->
+    <div id="audioBar" class="tts-bar audio-bar hidden">
+      <div class="tts-row1">
+        <button class="tts-ctl main" id="audioToggleBtn" onclick="App.audioToggle()">▶</button>
+        <div class="tts-info">
+          <div id="audioTitle" class="tts-title">耕云导师亲诵</div>
+          <div id="audioSub" class="tts-mode">—</div>
+        </div>
+        <button class="tts-min" onclick="App.minAudioBar()" aria-label="收起播放器" title="收起">▾</button>
+        <button class="tts-close" onclick="App.audioStop()">停止</button>
+      </div>
+      <div class="tts-row3">
+        <button class="tts-chip" id="audioLoopChip" onclick="App.toggleAudioLoop()">循环播放：关</button>
+      </div>
+      <div class="audio-tracks" id="audioTracks"></div>
+    </div>
+
+    <!-- 播放条收起后的小按钮：点一下重新展开 -->
+    <button id="ttsMini" class="bar-mini hidden" onclick="App.restoreTtsBar()">朗读中 ▴</button>
+    <button id="audioMini" class="bar-mini hidden" onclick="App.restoreAudioBar()">原音 ▴</button>
+
+    <div id="bottomBar" class="bottom-bar">
+      <button class="bb-btn" onclick="App.prevPage()">‹ 上一页</button>
+      <input id="pageSlider" class="slider page-slider" type="range" min="0" max="0" value="0" oninput="App.onSliderInput(this.value)">
+      <button class="bb-btn" onclick="App.nextPage()">下一页 ›</button>
+    </div>
+    <div id="pageInfo" class="page-info">第 1 页 / 共 1 页</div>
+
+    <!-- 选中文字浮动工具条 -->
+    <div id="selToolbar" class="sel-toolbar hidden">
+      <div class="sel-row">
+        <button onmousedown="event.preventDefault()" onclick="App.selAction('hl')" class="sel-btn">高亮</button>
+        <button onmousedown="event.preventDefault()" onclick="App.selAction('ul')" class="sel-btn">划线</button>
+        <button onmousedown="event.preventDefault()" onclick="App.selAction('note')" class="sel-btn">笔记</button>
+        <button onmousedown="event.preventDefault()" onclick="App.selAction('tag')" class="sel-btn">标签</button>
+        <button onmousedown="event.preventDefault()" onclick="App.selAction('copy')" class="sel-btn">复制</button>
+        <button onmousedown="event.preventDefault()" onclick="App.selAction('diary')" class="sel-btn">日签</button>
+        <button onmousedown="event.preventDefault()" onclick="App.selExtend()" class="sel-btn ext" id="selExtendBtn">下一页 ▸</button>
+        <button onmousedown="event.preventDefault()" onclick="App.selAction('speak')" class="sel-btn">从此朗读</button>
+      </div>
+      <div class="sel-colors" id="selColors">
+        <span class="dot" style="background:#FFE066" onclick="App.setSelColor('yellow')"></span>
+        <span class="dot" style="background:#9BE29B" onclick="App.setSelColor('green')"></span>
+        <span class="dot" style="background:#8FD3FF" onclick="App.setSelColor('blue')"></span>
+        <span class="dot" style="background:#FFB3BA" onclick="App.setSelColor('pink')"></span>
+        <span class="dot" style="background:#D7B8FF" onclick="App.setSelColor('purple')"></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 遮罩 & 面板 ===== -->
+  <div id="mask" class="mask hidden" onclick="App.closePanels()"></div>
+
+  <!-- 目录 -->
+  <div id="tocPanel" class="panel hidden">
+    <div class="panel-head"><span class="panel-title">目录</span><button class="panel-close" onclick="App.closePanels()">✕</button></div>
+    <div id="tocList" class="panel-body toc-list"></div>
+  </div>
+
+  <!-- 搜索 -->
+  <div id="searchPanel" class="panel hidden">
+    <div class="panel-head"><span class="panel-title">搜索</span><button class="panel-close" onclick="App.closeSearch()">✕</button></div>
+    <div class="search-bar">
+      <input id="searchInput" class="search-input" type="search" placeholder="搜索书名、篇名、正文…" oninput="App.onSearchInput(this.value)" onkeydown="App.onSearchKey(event)" autocomplete="off" spellcheck="false">
+      <button id="searchClear" class="search-clear hidden" onclick="App.clearSearch()">✕</button>
+    </div>
+    <div class="search-scope" id="searchScope">
+      <button class="fchip active" data-s="all" onclick="App.setSearchScope('all')">全部书籍</button>
+      <button class="fchip" data-s="book" onclick="App.setSearchScope('book')">当前书籍</button>
+    </div>
+    <div id="searchInfo" class="search-info"></div>
+    <div id="searchResults" class="panel-body search-list"></div>
+  </div>
+
+  <!-- 笔记/标签 -->
+  <div id="notesPanel" class="panel hidden">
+    <div class="panel-head"><span class="panel-title">笔记与划线</span><button class="panel-close" onclick="App.closePanels()">✕</button></div>
+    <div class="notes-filter" id="notesFilter">
+      <button class="fchip active" data-f="all" onclick="App.setNoteFilter('all')">全部</button>
+      <button class="fchip" data-f="note" onclick="App.setNoteFilter('note')">有笔记</button>
+      <button class="fchip" data-f="hl" onclick="App.setNoteFilter('hl')">高亮划线</button>
+    </div>
+    <div class="panel-body" id="notesList"></div>
+  </div>
+
+  <!-- 设置 -->
+  <div id="settingsPanel" class="panel hidden">
+    <div class="panel-head"><span class="panel-title">阅读设置</span><button class="panel-close" onclick="App.closePanels()">✕</button></div>
+    <div class="panel-body settings-body">
+      <div class="set-group">
+        <div class="set-label">主题配色</div>
+        <div class="theme-row" id="themeRow"></div>
+      </div>
+      <div class="set-group">
+        <div class="set-label">字体</div>
+        <div class="seg-row" id="fontRow">
+          <button class="seg" data-font="serif" onclick="App.setFont('serif')">宋体</button>
+          <button class="seg" data-font="sans" onclick="App.setFont('sans')">黑体</button>
+          <button class="seg" data-font="kai" onclick="App.setFont('kai')">楷体</button>
+        </div>
+      </div>
+      <div class="set-group">
+        <div class="set-row"><span class="set-label">字号</span><span class="set-val" id="fontSizeVal">20</span></div>
+        <input id="fontSize" class="slider" type="range" min="14" max="34" step="1" value="20" oninput="App.setFontSize(this.value)">
+      </div>
+      <div class="set-group">
+        <div class="set-row"><span class="set-label">行距</span><span class="set-val" id="lineHeightVal">1.8</span></div>
+        <input id="lineHeight" class="slider" type="range" min="1.3" max="2.4" step="0.1" value="1.8" oninput="App.setLineHeight(this.value)">
+      </div>
+      <div class="set-group">
+        <div class="set-row"><span class="set-label">屏幕亮度</span><span class="set-val" id="brightVal">100%</span></div>
+        <input id="brightness" class="slider" type="range" min="15" max="100" step="1" value="100" oninput="App.setBrightness(this.value)">
+      </div>
+      <div class="set-group">
+        <div class="set-label">翻页方式</div>
+        <div class="seg-row wrap" id="turnRow">
+          <button class="seg" data-turn="slide" onclick="App.setTurn('slide')">平移</button>
+          <button class="seg" data-turn="cover" onclick="App.setTurn('cover')">覆盖</button>
+          <button class="seg" data-turn="sim" onclick="App.setTurn('sim')">仿真</button>
+          <button class="seg" data-turn="fade" onclick="App.setTurn('fade')">淡入淡出</button>
+          <button class="seg" data-turn="scroll" onclick="App.setTurn('scroll')">上下滚动</button>
+        </div>
+      </div>
+      <div class="set-group">
+        <div class="set-row"><span class="set-label">自定义背景图</span><span class="set-val" id="bgState">未设置</span></div>
+        <div class="seg-row">
+          <button class="seg" onclick="Android.pickImage()">选择图片</button>
+          <button class="seg" onclick="App.removeBgImage()">移除图片</button>
+        </div>
+        <div class="set-row small"><span class="set-label">纸色遮盖（越大越护眼）</span><span class="set-val" id="bgCoverVal">85%</span></div>
+        <input id="bgCover" class="slider" type="range" min="0" max="95" step="5" value="85" oninput="App.setBgCover(this.value)">
+      </div>
+      <div class="set-group">
+        <div class="set-label">朗读</div>
+        <div class="set-row small"><span class="set-label">朗读声音</span><span class="set-val" id="engineVal">手机系统语音（默认 · 离线可用）</span></div>
+        <div class="seg-row">
+          <button class="seg" id="voiceYunyangBtn" onclick="App.setTtsVoice('yunyang')">云扬声（云扬原声）</button>
+          <button class="seg active" id="voiceSystemBtn" onclick="App.setTtsVoice('system')">手机系统语音</button>
+        </div>
+        <div class="set-note">手机系统语音：用手机自带语音引擎朗读，不耗流量、离线可用（默认）；云扬声：云扬原声，需要联网，断网时会自动改用系统语音。朗读过程中切换会立即用新声音重读。系统语音的音色由手机自带的语音引擎决定，如觉得音质不好，可点下面按钮换一个引擎或音色。</div>
+        <div class="seg-row">
+          <button class="seg" onclick="App.openTtsSettings()">打开手机的系统语音设置（换引擎/音色）</button>
+        </div>
+        <div class="set-row small" style="margin-top:12px"><span class="set-label">默认语速（0% 为原声，正数加快、负数放慢，可在朗读条上随时调）</span><span class="set-val" id="setRateVal">0%</span></div>
+        <input id="setRate" class="slider" type="range" min="-60" max="60" step="5" value="0" oninput="App.setDefaultRate(this.value)">
+        <div class="set-note">「读完续读下一篇」：一篇读完后自动接着读下一篇；「本篇循环」：同一篇读完从头再读，直到停止。两者可随时在朗读条上切换。</div>
+        <div class="seg-row" style="margin-top:8px">
+          <button class="seg" id="autoNextBtn" onclick="App.toggleAutoNext()">读完自动续读下一篇：开</button>
+          <button class="seg" id="repeatBtn" onclick="App.toggleRepeat()">本篇循环朗读：关</button>
+        </div>
+      </div>
+      <div class="set-group">
+        <div class="set-row"><span class="set-label">版本与更新</span><span class="set-val" id="verVal">v1.9.10</span></div>
+        <div class="seg-row">
+          <button class="seg" onclick="App.checkUpdate(true)">检查更新</button>
+        </div>
+        <div class="set-row small" style="margin-top:8px"><span class="set-label">有新版本时会弹窗提示并可直接下载新版；平时打开应用也会静默检查一次。</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 标注编辑 -->
+  <div id="noteEditor" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-title" id="noteEditorTitle">笔记</div>
+      <div class="quote-box" id="noteQuote"></div>
+      <textarea id="noteText" class="note-input" placeholder="写下你的心得、疑问或提醒…" rows="4"></textarea>
+      <div class="tag-label">标签（点选或输入，空格分隔）</div>
+      <div class="tag-suggest" id="tagSuggest"></div>
+      <input id="noteTags" class="tag-input" type="text" placeholder="例如：重点 疑惑 心得">
+      <div class="color-row" id="noteColors">
+        <span class="dot" data-c="yellow" style="background:#FFE066" onclick="App.pickNoteColor('yellow')"></span>
+        <span class="dot" data-c="green" style="background:#9BE29B" onclick="App.pickNoteColor('green')"></span>
+        <span class="dot" data-c="blue" style="background:#8FD3FF" onclick="App.pickNoteColor('blue')"></span>
+        <span class="dot" data-c="pink" style="background:#FFB3BA" onclick="App.pickNoteColor('pink')"></span>
+        <span class="dot" data-c="purple" style="background:#D7B8FF" onclick="App.pickNoteColor('purple')"></span>
+      </div>
+      <div class="modal-actions">
+        <button class="mbtn danger" id="noteDeleteBtn" onclick="App.deleteEditingNote()">删除</button>
+        <button class="mbtn" onclick="App.closeNoteEditor()">取消</button>
+        <button class="mbtn primary" onclick="App.saveNoteEditor()">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 安祥禅日签编辑 -->
+  <div id="diaryModal" class="modal hidden">
+    <div class="modal-card diary-card">
+      <div class="diary-head">
+        <span class="diary-head-title">安祥禅日签</span>
+        <button class="panel-close" onclick="App.closeDiary()">✕</button>
+      </div>
+      <div class="diary-preview"><canvas id="diaryCanvas"></canvas></div>
+      <div class="diary-controls">
+        <div class="drow"><span class="dlabel">模板</span><div class="dchips" id="diaryTpls"></div></div>
+        <div class="drow"><span class="dlabel">尺寸</span><div class="dsegs"><button class="dseg active" id="diarySz34" onclick="App.diarySize('3:4')">3:4</button><button class="dseg" id="diarySz916" onclick="App.diarySize('9:16')">9:16</button></div><span class="dlabel" style="margin-left:12px">字体</span><div class="dchips" id="diaryFonts"><button class="dchip active" data-f="song" onclick="App.diaryFont('song')">宋体</button><button class="dchip" data-f="kai" onclick="App.diaryFont('kai')">楷体</button><button class="dchip" data-f="sans" onclick="App.diaryFont('sans')">黑体</button></div></div>
+        <div class="drow"><span class="dlabel">字号</span><input id="diaryScale" class="slider" type="range" min="70" max="140" step="5" value="100" oninput="App.diarySet('scale',this.value)"><span class="dval" id="diaryScaleVal">100%</span><button class="dbtn" onclick="App.diaryShuffle()">换一换</button></div>
+        <div class="drow" id="diaryColsRow"><span class="dlabel">竖排每列字数</span><input id="diaryCols" class="slider" type="range" min="8" max="26" step="1" value="20" oninput="App.diarySet('cols',this.value)"><span class="dval" id="diaryColsVal">20 字</span></div>
+        <div class="drow"><span class="dlabel">颜色</span><button class="dswatch" id="dswColor" onclick="App.diaryPickColor('color')"><i></i>文字</button><button class="dswatch" id="dswBg" onclick="App.diaryPickColor('bg')"><i></i>背景</button><button class="dswatch" id="dswBandWrap" onclick="App.diaryPickColor('band')"><i></i><span id="diaryBandLabel">色块</span></button><button class="dbtn ghost" onclick="App.diaryResetDefaults()">还原默认</button></div>
+        <div id="diaryPicker" class="diary-picker hidden">
+          <div class="dp-main">
+            <div class="dp-hue" id="dpHue"><div class="dp-dot" id="dpHueDot"></div></div>
+            <div class="dp-sv" id="dpSv"><div class="dp-dot" id="dpSvDot"></div></div>
+          </div>
+          <div class="dp-light-row"><span class="dlabel">明度</span><div class="dp-light" id="dpLight"><div class="dp-dot" id="dpLightDot"></div></div></div>
+          <div class="dp-info"><span class="dp-preview" id="dpPreview"></span><span class="dp-hex" id="dpHex">#000000</span><span class="dp-target" id="dpTarget"></span><button class="dp-done" onclick="App.diaryPickColor(null)">收起</button></div>
+          <div class="dp-hint">右侧空白处可上下滑动页面</div>
+        </div>
+        <div class="drow"><span class="dlabel">位置</span><div class="dsegs" id="diaryAlignH"><button class="dseg" data-v="left" onclick="App.diarySet('alignH','left')">左</button><button class="dseg" data-v="center" onclick="App.diarySet('alignH','center')">中</button><button class="dseg" data-v="right" onclick="App.diarySet('alignH','right')">右</button></div><div class="dsegs" style="margin-left:10px" id="diaryAlignV"><button class="dseg" data-v="top" onclick="App.diarySet('alignV','top')">上</button><button class="dseg" data-v="mid" onclick="App.diarySet('alignV','mid')">中</button><button class="dseg" data-v="bottom" onclick="App.diarySet('alignV','bottom')">下</button></div></div>
+        <div class="drow"><span class="dlabel">叠加图</span><select id="diaryOverlay" class="dselect" onchange="App.diaryOverlay(this.value)"></select><span class="dlabel" style="margin-left:8px">透明度</span><input id="diaryOpacity" class="slider" type="range" min="0" max="100" step="5" value="60" oninput="App.diarySet('opacity',this.value)"><span class="dval" id="diaryOpacityVal">60%</span></div>
+        <div class="drow dcol"><span class="dlabel">摘录文字（可修改，最多 220 字）</span><textarea id="diaryText" class="dtextarea" rows="2" oninput="App.diarySet('text',this.value)"></textarea></div>
+        <div class="drow"><span class="dlabel">出处</span><span id="diarySrcLabel" class="dsrc"></span></div>
+      </div>
+      <div class="diary-actions">
+        <button class="mbtn" onclick="App.closeDiary()">取消</button>
+        <button class="mbtn" onclick="App.diarySave()">保存到相册</button>
+        <button class="mbtn primary" onclick="App.diaryShare()">分享</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="aboutModal" class="modal hidden">
+    <div class="modal-card">
+      <button class="modal-x" onclick="App.closeAbout()" aria-label="关闭" title="关闭">✕</button>
+      <div class="modal-title">关于</div>
+            <div class="about-text">
+        <div class="about-h">安祥禅 · 电子书</div>
+        <div class="about-ver">版本 1.9.10 &nbsp;·&nbsp; 14 部 / 563 篇（品）&nbsp;·&nbsp; 全文已内置，阅读无需联网</div>
+        <p class="about-lead">本应用收录耕云导师讲词、文集、安祥禅的入门与深造方法及禅宗要典共 14 部，全部内容已内置在安装包中，离线也能读。书中的高亮、划线、笔记、标签与阅读进度均保存在本机。</p>
+
+        <div class="about-sec">一、内容目录</div>
+        <div class="about-cnt">共 14 部 · 563 篇（品）</div>
+        <div class="about-grp">安祥禅 · 耕云导师讲词<span>3 部 · 44 篇</span></div>
+      <ul class="about-bk">
+        <li><span>安祥禅·第一集</span><em>12 篇</em></li>
+        <li><span>安祥禅·第二集</span><em>10 篇</em></li>
+        <li><span>安祥禅·第三集</span><em>22 篇</em></li>
+      </ul>
+        <div class="about-grp">耕云导师文集<span>4 部 · 323 篇</span></div>
+      <ul class="about-bk">
+        <li class="has-sub"><div class="r"><span>观潮随笔</span><em>207 篇</em></div><div class="about-part">第一辑 世说<span>74 篇</span></div><ol class="about-sub"><li>东引八景</li><li>平 淡</li><li>说 莲</li><li>新 趣</li><li>宗教与科学</li><li>自 然</li><li>最占便宜</li><li>本性与本能</li><li>寂寞与无聊</li><li>苦与乐</li><li>根本问题</li><li>生与死</li><li>立 命</li><li>光彩与美丽</li><li>善 生</li><li>卜筮之学</li><li>相随心转</li><li>命由己立</li><li>自求多福</li><li>克享天年</li><li>莫怨苦难</li><li>儒家的人性观点</li><li>人天极则</li><li>仁为德本</li><li>大人与小人</li><li>中 庸</li><li>人欲即天理</li><li>冬令进补</li><li>义 犬</li><li>傻 狗</li><li>为己之道</li><li>克念作圣</li><li>殷忧启圣</li><li>学道贵专</li><li>心 死</li><li>学问的造极</li><li>生命力</li><li>得 计</li><li>平安是福</li><li>主 静</li><li>道长魔自消</li><li>文人宜学佛法</li><li>择 友</li><li>如果你</li><li>俊哉渊明</li><li>佛儒兼弘</li><li>业 障</li><li>心为形主</li><li>祸福之机</li><li>喜 悦</li><li>平 怀</li><li>神佛殊途</li><li>人兽之别</li><li>幸福的基础</li><li>谈音乐</li><li>麻将之害</li><li>惜 福</li><li>家</li><li>戒 懒</li><li>爱惜光阴</li><li>时间即生命</li><li>价值观点</li><li>知识即智慧</li><li>知不足</li><li>灵 感</li><li>相说——谈组织</li><li>无题之一</li><li>无题之二</li><li>无题之三</li><li>拥炉夜话</li><li>拥炉续话<i class="about-ss">· 续谈佛法基本精神</i></li><li>记马大士二三事</li><li>《醉菩提》与我</li><li>梦 呓</li></ol><div class="about-part">第二辑 法尘<span>59 篇</span></div><ol class="about-sub"><li>自性的礼赞</li><li>涅槃三告</li><li>悟、修、证</li><li>信</li><li>无无明</li><li>诸行是常</li><li>佛法贵修</li><li>福慧双修</li><li>中华佛法之创生</li><li>二乘一贯</li><li>法 眼</li><li>内 典</li><li>外 道</li><li>如 来</li><li>法 界</li><li>如幻三摩地</li><li>恶源，罪薮</li><li>自 觉</li><li>觉与不觉</li><li>心经总纲</li><li>金刚经之殊胜</li><li>念 佛</li><li>是法平等</li><li>人本宗教</li><li>能仁成佛</li><li>正 见</li><li>心</li><li>垛生招箭</li><li>空 空</li><li>解行相应</li><li>存感恩想</li><li>菩萨行的特色</li><li>中 道</li><li>无念而念</li><li>智慧解脱——大乘心</li><li>业力不灭</li><li>因 果</li><li>报 应</li><li>果报昭彰</li><li>莫忘本</li><li>化 境</li><li>直心是道场</li><li>佛法是什么</li><li>缘 生</li><li>众生非佛</li><li>泥迹失神</li><li>阳明之学</li><li>菩萨畏因</li><li>妙宝心</li><li>空与有</li><li>解脱的捷径</li><li>斯人断语</li><li>无明尽</li><li>珍护自心</li><li>慧 命</li><li>观 心</li><li>理得心安</li><li>诸佛心要</li><li>福德与功德</li></ol><div class="about-part">第三辑 禅垢<span>74 篇</span></div><ol class="about-sub"><li>达摩西来的使命</li><li>应无所住而生其心</li><li>悟 道</li><li>缘起性空</li><li>去 垢</li><li>证道歌</li><li>方 便</li><li>心通与说通</li><li>无心乃合道</li><li>一念万年</li><li>教外别传</li><li>理极必反</li><li>门庭设施</li><li>明心难</li><li>用心难</li><li>三 关</li><li>去偷心</li><li>圆 定</li><li>善看语录</li><li>衣法传授</li><li>大家风范</li><li>斯 事</li><li>疑 团</li><li>禅贵乎参</li><li>禅贵途中得力</li><li>棒 喝</li><li>法 病</li><li>禅 患</li><li>修行趁早</li><li>莫着相</li><li>头正尾正</li><li>解脱深坑</li><li>释 虑</li><li>葛 藤</li><li>直心是道场</li><li>主人公</li><li>学须志坚</li><li>心与佛</li><li>生死本</li><li>见性成佛</li><li>本立道生</li><li>法 缚</li><li>金刚心</li><li>禅不恁么（一）</li><li>禅不恁么（二）</li><li>禅风日下</li><li>寒山非禅</li><li>禅的绝对自由</li><li>铃木的禅</li><li>求人不如求己</li><li>向上事</li><li>答问难者</li><li>曹溪一滴</li><li>保 任</li><li>禅之定</li><li>刹 那</li><li>本来面目</li><li>祇这些子</li><li>不二法门</li><li>禅的性格</li><li>禅贵悟</li><li>大死大活</li><li>第一公案</li><li>不立文字</li><li>铁馒头</li><li>坐 禅</li><li>禅无可匹拟</li><li>禅与禅定</li><li>悟 征</li><li>再谈禅与禅定</li><li>魔</li><li>法无顿渐</li><li>肺腑之言</li><li>禅者的画像</li></ol></li>
+        <li><span>耕云解惑录（第一集 · 第二集）</span><em>21 篇</em></li>
+        <li><span>爱的人生</span><em>9 篇</em></li>
+        <li><span>耕云书笺</span><em>46 篇</em></li>
+      </ul>
+        <div class="about-grp">安祥禅的入门与深造方法<span>1 部 · 45 篇</span></div>
+      <ul class="about-bk">
+        <li><span>安祥禅实修心要</span><em>45 篇</em></li>
+      </ul>
+        <div class="about-grp">禅宗要典<span>6 部 · 191 篇</span></div>
+      <ul class="about-bk">
+        <li><span>金刚经</span><em>1 篇</em></li>
+        <li><span>六祖坛经</span><em>10 品</em></li>
+        <li><span>心经</span><em>1 篇</em></li>
+        <li><span>大悲咒</span><em>2 篇</em></li>
+        <li><span>圆悟心要</span><em>149 篇</em></li>
+        <li class="has-sub"><div class="r"><span>正法心传</span><em>28 篇</em></div><ol class="about-sub"><li>七佛传法偈</li><li>觉林菩萨偈</li><li>文殊说般若经</li><li>无染觉性直观自行解脱之道</li><li>杖指教授</li><li>菩提达摩大师血脉论</li><li>菩提达摩大师悟性论</li><li>菩提达摩大师破相论</li><li>菩提达摩大师无心论</li><li>菩提达摩大师息诤论</li><li>菩提达摩大师入道四行观</li><li>信心铭</li><li>方寸论</li><li>入道安心要方便法门</li><li>最上乘论</li><li>永嘉证道歌</li><li>马祖道一禅师语录</li><li>百丈怀海禅师语录</li><li>黄檗山断际禅师传心法要</li><li>高丽国普照禅师修心诀</li><li>镇州临济慧照禅师语录</li><li>顿悟入道要门论</li><li>初祖菩提达摩大师安心法门</li><li>顿悟入道要门论后序</li><li>真心直说</li><li>志公禅师颂偈诗</li><li>心王铭</li><li>荷泽大师显宗记</li></ol></li>
+      </ul>
+
+        <div class="about-sec">二、联系方式</div>
+        <div class="about-contact">
+          <div class="k">微信公众号</div>
+          <div class="v">安祥世界交流中心</div>
+          <div class="s">欢迎关注公众号，获取本书内容更新、学习资料与交流信息。</div>
+          <div class="k" style="margin-top:12px">QQ 群</div>
+          <div class="qq-row"><span class="qq-name">金刚经群</span><span class="qq-num">328871413</span><button class="qq-copy" onclick="App.copyQQ('328871413')">复制</button></div>
+          <div class="qq-row"><span class="qq-name">大悲咒群</span><span class="qq-num">300467115</span><button class="qq-copy" onclick="App.copyQQ('300467115')">复制</button></div>
+          <div class="s">可复制群号后在 QQ 中搜索加入，与同修交流学习心得。</div>
+        </div>
+
+        <div class="about-sec">三、使用要点</div>
+        <ul class="about-tips">
+          <li>书架顶部与阅读界面都有「搜索」，可按书名、篇名或正文检索全书，点结果直接跳到对应段落并标出所在段。</li>
+          <li>长按选中文字，可高亮、划线、写笔记、加标签、复制、生成「安祥禅日签」或从那句话开始朗读；拖选时工具条会自动隐藏、手柄拖到页面底部时工具条自动挪到上方，不挡光标；拖到本页最后一个字不会自动乱翻页，点工具条里的「下一页 ▸」才翻到下一页（一次只翻一页，并在下一页开头保留约十来个字、带可拖动手柄），翻页时工具条始终保留。</li>
+          <li>「安祥禅日签」：6 套模板（横版：顶栏墨绿、暖金顶带、素白细线、青岚、暖杏；竖版：朱砂侧栏），可调字体（宋体/楷体/黑体）、字号、文字位置，竖版模板可调「每列字数」；文字、背景、色块颜色都可以改，点色块打开取色器（左侧色相、中间选深浅浓淡、底部调明度，取色器右侧留白处可上下滑动页面），也支持「还原默认」回到内置配色；可从相册选图或选水墨素材作叠加图并调透明度（文字显示在图片上层）；叠加图与透明度会自动记住，下次沿用；每张自动加随机纸纹，同一模板同一句话每次生成的文件也各不相同。可保存到相册或直接分享给微信/QQ 好友、QQ 群。</li>
+          <li>朗读可在「设置 → 朗读声音」里选择手机系统语音（默认，离线可用）或云扬声（云扬原声，需联网；断网时自动改用系统语音）；支持锁屏/黑屏后继续朗读，并在通知栏、锁屏界面控制。语速可在朗读条上随时调整；朗读条上还可切换「读完续下一篇」与「单篇循环」；点朗读条上的「▾」可把播放器收起为右下角小按钮，朗读不中断。</li>
+          <li>《大悲咒》《心经》内置耕云导师原音：《大悲咒》（超慢教学版，约 3 分 17 秒）与《心经》（约 1 分 37 秒）；可在章节顶部卡片或底部播放条播放，锁屏后也可继续听；播放条上可切换「循环播放 / 单次播放」，也可用「▾」收起。</li>
+          <li>可在设置中切换宋体/楷体（内置「霞鹜文楷」）/黑体，调整字号、行距、亮度、主题与背景图（默认自带水墨青石背景图，可更换或移除）；自动记住每本书上次读到的位置。</li>
+        </ul>
+
+        <div class="about-sec">四、声明</div>
+        <p>本应用内容仅作学习交流，禁止商用。书籍文字整理自公开流通版本，若有错漏，欢迎通过公众号指正。</p>
+
+        <div class="about-dim">安祥禅 · 电子书 &nbsp;v1.9.10</div>
+      </div>
+      <div class="modal-actions"><button class="mbtn primary" onclick="App.closeAbout()">知道了</button></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+</div>
+<script src="web-shim.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

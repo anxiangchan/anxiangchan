@@ -1,0 +1,28 @@
+{
+ "name": "安祥禅 · 电子书",
+ "short_name": "安祥禅",
+ "description": "耕云导师讲词、文集、安祥禅的入门与深造方法及禅宗要典 · 14 部 563 篇 · 离线可读",
+ "lang": "zh-CN",
+ "dir": "ltr",
+ "start_url": "./",
+ "scope": "./",
+ "id": "./",
+ "display": "standalone",
+ "orientation": "portrait",
+ "background_color": "#CCE8CF",
+ "theme_color": "#2E6B4F",
+ "icons": [
+  {
+   "src": "icon-192.png",
+   "sizes": "192x192",
+   "type": "image/png",
+   "purpose": "any"
+  },
+  {
+   "src": "icon-512.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "any"
+  }
+ ]
+}
