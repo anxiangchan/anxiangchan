@@ -107,6 +107,16 @@
 
 ## Keywords
 
-安祥禅 / 安祥禅电子书 / 安祥禅实修心要 / 耕云导师 / 耕云书笺 / 观潮随笔 / 六祖坛经 / 金刚经 / 大悲咒 / 心经 / anxiangchan / anxiang chan / anxiang-chan / Anxiang Chan Ebook / Android ebook APK / zen buddhism ebook
+**中文（禅宗 / 佛学）**：
+
+安祥禅 / 安祥禅电子书 / 安祥禅实修心要 / 耕云导师 / 耕云书笺 / 观潮随笔 / 禅 / 禅宗 / 禅修 / 禅学 / 禅定 / 参禅 / 禅七 / 参话头 / 看话禅 / 默照禅 / 禅宗公案 / 公案 / 话头 / 不立文字 / 教外别传 / 直指人心 / 见性成佛 / 明心见性 / 见性 / 开悟 / 顿悟 / 顿悟法门 / 大彻大悟 / 拈花微笑 / 正法眼藏 / 涅槃妙心 / 本来面目 / 本地风光 / 自性 / 佛性 / 真如 / 般若 / 空性 / 无我 / 无念 / 无相 / 无住 / 平常心是道 / 即心是佛 / 安心法门 / 心法 / 心要 / 修行 / 修心 / 静心 / 静坐 / 打坐 / 冥想 / 正念 / 内观 / 观照 / 放下 / 解脱 / 自在 / 活在当下 / 烦恼即菩提 / 菩提 / 涅槃 / 佛学 / 佛法 / 佛教 / 佛经 / 读经 / 听经 / 诵经 / 抄经 / 念佛 / 禅宗语录 / 禅师语录 / 传灯录 / 景德传灯录 / 五灯会元 / 无门关 / 碧岩录 / 指月录 / 金刚经 / 六祖坛经 / 坛经 / 六祖慧能 / 心经 / 大悲咒 / 圆悟心要 / 正法心传 / 杂阿含经 / 菩提达摩 / 血脉论 / 悟性论 / 破相论 / 入道四行观 / 信心铭 / 最上乘论 / 永嘉证道歌 / 证道歌 / 传心法要 / 临济语录 / 顿悟入道要门论 / 真心直说 / 修心诀 / 心王铭 / 显宗记
+
+**English**：
+
+Anxiang Chan / Anxiang Zen / anxiangchan / anxiang chan / anxiang-chan / Anxiang Chan Ebook / Zen / Chan / Ch'an / Zen Buddhism / Chan Buddhism / Chinese Zen / Zen master / Zen meditation / Zazen / Mindfulness / Meditation / Enlightenment / Satori / Kensho / Sudden enlightenment / Seeing one's true nature / Buddha nature / Original face / Koan / Koans / Kung-an / Gong'an / Hua tou / Silent illumination / Platform Sutra / Diamond Sutra / Heart Sutra / Great Compassion Mantra / Mahayana / Prajnaparamita / Bodhidharma / Huineng / Mazu / Linji / Huangbo / Baizhang / Sengcan / Daoxin / Hongren / Yongjia / Master Gengyun / Gengyun / Zen ebook / Chan ebook / Buddhist ebook / Buddhist scripture / Sutra / Tripitaka / Samyukta Agama / Zen quotes / Zen koans / Inner peace / Self-cultivation / Meditation app / Sutra reading / Android ebook / Android APK / Free ebook
+
+**其他语言**：
+
+禅仏教 / 座禅 / 瞑想（日本語）· 선불교 / 선 / 참선（한국어）· Thiền / Thiền tông / Phật giáo（Tiếng Việt）· Zen-Buddhismus（Deutsch）· Bouddhisme Zen（Français）· Budismo Zen（Español）· Дзен / буддизм（Русский）· เซน（ไทย）· Zen / Buddhisme Zen（Bahasa Indonesia）
 
 > 内容仅作学习交流，禁止商用。
