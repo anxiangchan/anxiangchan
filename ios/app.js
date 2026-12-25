@@ -2296,7 +2296,16 @@ function splitLong(text, base) {
   // text: 片段字符串；返回 [{x,s,e}]
   var out = [];
   if (text.length <= 96) { out.push({ x: text, s: base, e: base + text.length }); return out; }
-  var parts = text.split(/(?<=[，,、：:；;])/);
+  // 不用后顾正则（Safari/iOS 16.4 以前不支持，会整份脚本语法报错），手动按标点切
+  var parts = [], _st = 0;
+  for (var _ci = 0; _ci < text.length; _ci++) {
+    var _ch = text.charAt(_ci);
+    if (_ch === '，' || _ch === ',' || _ch === '、' || _ch === '：' || _ch === ':' || _ch === '；' || _ch === ';') {
+      parts.push(text.slice(_st, _ci + 1)); _st = _ci + 1;
+    }
+  }
+  if (_st < text.length) parts.push(text.slice(_st));
+  if (!parts.length) parts.push(text);
   var buf = '', bs = base;
   function flush() {
     if (!buf) return;
