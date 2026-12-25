@@ -202,14 +202,31 @@
     } catch (e) { toast('保存失败，请长按图片保存', 1800); }
   }
 
-  // ---------- 资源读取（同步 XHR，路径扁平化：books/axc1.json → books_axc1.json） ----------
+  // ---------- 资源读取（路径扁平化：books/axc1.json → books_axc1.json） ----------
+  // 网页版先 fetchAsset 异步取回放进内存，再同步 readAsset 读内存：
+  // iOS Safari / WKWebView 对同步 XHR 强制 10 秒超时，直接同步取大文件或网络慢时会整页白屏（书架为空），
+  // 所以启动、开书、搜索、问书、经典摘录都先异步预取；同步 XHR 只作兜底。
+  var MEM = {};
+  var FETCHING = {};
+  function fetchAsset(path) {
+    var url = flat(path);
+    if (Object.prototype.hasOwnProperty.call(MEM, url)) return Promise.resolve(MEM[url]);
+    if (FETCHING[url]) return FETCHING[url];
+    var p = fetch(url).then(function (r) {
+      if (!r.ok) throw new Error('fetchAsset failed: ' + url + ' ' + r.status);
+      return r.text();
+    }).then(function (t) { MEM[url] = t; delete FETCHING[url]; return t; }, function (e) { delete FETCHING[url]; throw e; });
+    FETCHING[url] = p;
+    return p;
+  }
   function readAsset(path) {
     var url = flat(path);
+    if (Object.prototype.hasOwnProperty.call(MEM, url)) return MEM[url];
     try {
       var xhr = new XMLHttpRequest();
       xhr.open('GET', url, false);
       xhr.send(null);
-      if ((xhr.status >= 200 && xhr.status < 300) || (xhr.status === 0 && xhr.responseText)) return xhr.responseText;
+      if ((xhr.status >= 200 && xhr.status < 300) || (xhr.status === 0 && xhr.responseText)) { MEM[url] = xhr.responseText; return xhr.responseText; }
     } catch (e) {}
     throw new Error('readAsset failed: ' + url);
   }
@@ -307,6 +324,8 @@
     versionCode: function () { return VER_CODE; },
     versionName: function () { return VER_NAME; },
     readAsset: readAsset,
+    fetchAsset: fetchAsset,
+    hasAsset: function (path) { return Object.prototype.hasOwnProperty.call(MEM, flat(path)); },
     toast: function (m) { toast(m); },
     copyText: copyText,
     setSystemBarsColor: function () {},

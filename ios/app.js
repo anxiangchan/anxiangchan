@@ -65,6 +65,27 @@ function toast(msg, ms) {
 }
 function vibrate(ms) { try { if (navigator.vibrate) navigator.vibrate(ms || 12); } catch (e) {} }
 
+// ====================== 资源预取（网页版 PWA：绕开 iOS 同步 XHR 10 秒超时） ======================
+// 安卓 WebView：Android 只有同步 readAsset，assetAsyncOk() 为 false，以下逻辑全部直接走原同步路径。
+// 网页版：Android.fetchAsset 用异步 fetch 把 JSON 取回内存，preloadAssets 完成后同步 readAsset 即可立即返回。
+function assetAsyncOk() { return !!(window.Android && Android.fetchAsset); }
+function preloadAssets(paths, done) {
+  if (!assetAsyncOk()) { done(true); return; }
+  var left = paths.length, ok = true;
+  if (!left) { done(true); return; }
+  paths.forEach(function (p) {
+    var one = function (good) { if (!good) ok = false; if (--left <= 0) done(ok); };
+    try { Android.fetchAsset(p).then(function () { one(true); }, function () { one(false); }); } catch (e) { one(false); }
+  });
+}
+
+// 已缓存的书记忆读取；网页版没缓存时抛错（不触发同步网络请求），安卓照常同步加载
+function getBookCached(id) {
+  if (bookCache[id]) return bookCache[id];
+  if (assetAsyncOk()) throw new Error('book not loaded yet');
+  return getBook(id);
+}
+
 // ====================== 启动 ======================
 window.onload = function () {
   tradInit();
@@ -78,29 +99,40 @@ window.onload = function () {
   // 旧版本存档没有 bgRemoved 标记：没自定义过图片的用户也启用内置默认背景图（遮盖度同时用新默认值）
   if (raw.bgRemoved === undefined && !raw.bgImage) { S.bgRemoved = false; S.bgCover = DEFAULT_SETTINGS.bgCover; }
   applySettings();
-  try {
-    catalog = JSON.parse(Android.readAsset('catalog.json')) || [];
-  } catch (e) { catalog = []; }
-  renderShelf();
-  try { dailyInit(); } catch (e) {}
-  var last = loadJSON('ax_last', null);
-  if (last && last.bookId) {
-    var pos = loadJSON('ax_pos_' + last.bookId, null);
-    openBook(last.bookId, true, pos || last);
-  }
-  // 静默检查更新（24 小时内只查一次，有新版本才弹窗）
-  setTimeout(function () { checkUpdate(false); }, 2500);
-  // 后台预热「问书」索引（首次查询就不用等）
-  setTimeout(function () { try { askEnsure(); } catch (e) {} }, 1500);
-  // 如意待命：用 App 时喊“如意”即可唤醒（已有麦克风权限才自动开始，不弹权限框）
-  setTimeout(function () {
+  var afterCatalog = function () {
     try {
-      if (S.anOnline && window.Android && Android.anOnline) Android.anOnline(true);
-      syncWake();
-    } catch (e) {}
-  }, 1200);
-  // 待命看门狗：每 1.5 秒确认一次“该听时确实在听”，掉了就自动补上（不用等用户去开关面板）
-  setInterval(function () { try { wakeTick(); } catch (e) {} }, 1500);
+      catalog = JSON.parse(Android.readAsset('catalog.json')) || [];
+    } catch (e) { catalog = []; }
+    renderShelf();
+    // 网页版：经典摘录数据异步预取好再渲染；安卓仍同步
+    if (assetAsyncOk()) preloadAssets(['daily.json'], function () { try { dailyInit(); } catch (e) {} });
+    else { try { dailyInit(); } catch (e) {} }
+    var last = loadJSON('ax_last', null);
+    if (last && last.bookId) {
+      var pos = loadJSON('ax_pos_' + last.bookId, null);
+      openBook(last.bookId, true, pos || last);
+    }
+    // 静默检查更新（24 小时内只查一次，有新版本才弹窗）
+    setTimeout(function () { checkUpdate(false); }, 2500);
+    // 后台预热「问书」索引（首次查询就不用等）
+    if (assetAsyncOk()) preloadAssets(['ask_index.json'], function () { try { askEnsure(); } catch (e) {} });
+    else setTimeout(function () { try { askEnsure(); } catch (e) {} }, 1500);
+    // 如意待命：用 App 时喊“如意”即可唤醒（已有麦克风权限才自动开始，不弹权限框）
+    setTimeout(function () {
+      try {
+        if (S.anOnline && window.Android && Android.anOnline) Android.anOnline(true);
+        syncWake();
+      } catch (e) {}
+    }, 1200);
+    // 待命看门狗：每 1.5 秒确认一次“该听时确实在听”，掉了就自动补上（不用等用户去开关面板）
+    setInterval(function () { try { wakeTick(); } catch (e) {} }, 1500);
+  };
+  if (assetAsyncOk()) {
+    preloadAssets(['catalog.json'], function (ok) {
+      if (!ok) toast('书架加载失败，请检查网络后重试', 2400);
+      afterCatalog();
+    });
+  } else afterCatalog();
 };
 
 // ====================== 主题与设置 ======================
@@ -516,7 +548,20 @@ function toggleFold(g) {
   setPage(clamp(p, 0, cur.pages - 1), false, 0);
   vibrate(6);
 }
-function openBook(id, resume, posOverride) {
+function openBook(id, resume, posOverride, after) {
+  // 网页版（PWA）：书还没取过时先异步 fetch，避免 iOS 同步 XHR 10 秒超时；取好后走原同步流程
+  if (assetAsyncOk() && !bookCache[id]) {
+    var wt = ''; try { wt = (catalog.filter(function (x) { return x.id === id; })[0] || {}).title || ''; } catch (e) {}
+    toast('正在打开《' + (wt || id) + '》…', 1600);
+    preloadAssets(['books/' + id + '.json'], function (ok) {
+      if (!ok) { toast('书籍数据加载失败，请检查网络后重试', 2200); return; }
+      openBookNow(id, resume, posOverride, after);
+    });
+    return;
+  }
+  openBookNow(id, resume, posOverride, after);
+}
+function openBookNow(id, resume, posOverride, after) {
   var b; try { b = getBook(id); } catch (e) { toast('书籍数据加载失败'); return; }
   var pos = posOverride || loadJSON('ax_pos_' + id, null);
   var ch = 0, off = 0, page = 0;
@@ -532,6 +577,7 @@ function openBook(id, resume, posOverride) {
   applySettings();
   saveLast();
   syncVoiceFab();
+  if (after) { try { after(); } catch (e) {} }
 }
 function loadChapter(idx, opt) {
   opt = opt || {};
@@ -2842,7 +2888,7 @@ function srchSnip(raw, terms) {
   var st = Math.max(0, pos - 18), en = Math.min(raw.length, pos + 58);
   return (st > 0 ? '…' : '') + srchHl(raw.slice(st, en), terms) + (en < raw.length ? '…' : '');
 }
-function runSearch(q) {
+function runSearch(q, skipPreload) {
   var box = $('searchResults'), info = $('searchInfo');
   var terms = srchTerms(q);
   if (!terms.length) {
@@ -2852,6 +2898,22 @@ function runSearch(q) {
   }
   var lows = terms.map(function (t) { return t.toLowerCase(); });
   var ids = (srch.scope === 'book' && cur.bookId) ? [cur.bookId] : catalog.map(function (x) { return x.id; });
+  // 网页版（PWA）：先把要搜的书异步取进内存（iOS 同步 XHR 有 10 秒超时，全书同步加载会失败/卡死）
+  if (assetAsyncOk() && !skipPreload) {
+    var missing = ids.filter(function (id) { return !bookCache[id]; });
+    if (missing.length) {
+      box.innerHTML = '<div class="sr-empty">正在加载书籍数据（首次搜索需联网取回全书，请稍候）…</div>';
+      info.textContent = '正在加载…';
+      srch.token = (srch.token || 0) + 1;
+      var tk = srch.token;
+      preloadAssets(missing.map(function (id) { return 'books/' + id + '.json'; }), function (ok) {
+        if (tk !== srch.token) return;
+        if (!ok) { box.innerHTML = '<div class="sr-empty">部分书籍数据加载失败，请检查网络后重试。</div>'; info.textContent = ''; return; }
+        runSearch(q, true);
+      });
+      return;
+    }
+  }
   var MAX = 150, total = 0, truncated = false, h = '';
   for (var bi = 0; bi < ids.length && !truncated; bi++) {
     var id = ids[bi], b;
@@ -2897,21 +2959,24 @@ function searchJump(bid, ch, bi) {
   closeSearch();
   if (tts.active) stopTts();
   clearSelectionOnly();
-  if (!cur.book || cur.bookId !== bid || $('reader').classList.contains('hidden')) openBook(bid, false);
-  var b = cur.book;
-  ch = clamp(ch, 0, b.chapters.length - 1);
-  var c = b.chapters[ch];
-  var off = (bi >= 0 && c._blocks && c._blocks[bi]) ? (c._blocks[bi].s || 0) : 0;
-  loadChapter(ch, { offset: off });
-  if (bi >= 0) {
-    var el = contentEl(cur.blocks.indexOf(c._blocks[bi]));
-    if (el) {
-      el.classList.add('search-flash');
-      setTimeout(function () { el.classList.remove('search-flash'); }, 2800);
-      if (S.turn === 'scroll' && el.scrollIntoView) { try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {} }
+  var go = function () {
+    var b = cur.book; if (!b) return;
+    ch = clamp(ch, 0, b.chapters.length - 1);
+    var c = b.chapters[ch];
+    var off = (bi >= 0 && c._blocks && c._blocks[bi]) ? (c._blocks[bi].s || 0) : 0;
+    loadChapter(ch, { offset: off });
+    if (bi >= 0) {
+      var el = contentEl(cur.blocks.indexOf(c._blocks[bi]));
+      if (el) {
+        el.classList.add('search-flash');
+        setTimeout(function () { el.classList.remove('search-flash'); }, 2800);
+        if (S.turn === 'scroll' && el.scrollIntoView) { try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {} }
+      }
     }
-  }
-  saveLast();
+    saveLast();
+  };
+  if (!cur.book || cur.bookId !== bid || $('reader').classList.contains('hidden')) openBook(bid, false, null, go);
+  else go();
 }
 
 
@@ -2958,6 +3023,7 @@ function quoteSourceName(bookId, chapterIdx) {
     if (bookId === 'gc') return '观潮随笔';
     if (bookId === 'airen') return '爱的人生';
     if (bookId === 'shujian') return '耕云书笺';
+    if (assetAsyncOk() && !bookCache[bookId]) { var cb0 = catalog.filter(function (x) { return x.id === bookId; })[0]; return cb0 ? cb0.title : ''; }
     var b = getBook(bookId);
     if (bookId === 'axc1' || bookId === 'axc2' || bookId === 'axc3') {
       var c0 = b.chapters[chapterIdx]; return c0 ? diaryCleanCh(c0.title) : b.title;
@@ -3816,6 +3882,21 @@ function closeAsk() {
 function askRun(q, fromVoice) {
   q = String(q || '').trim();
   if (!ask.open) askOpenModal();
+  // 网页版（PWA）：问书索引还没异步取回时先加载，好了再自动继续问（不让 iOS 同步 XHR 超时）
+  if (assetAsyncOk() && !ask.idx && !ask._fail && !(Android.hasAsset && Android.hasAsset('ask_index.json'))) {
+    if (!ask._loading) {
+      ask._loading = true;
+      var ab = $('askBody'); if (ab) ab.innerHTML = '<div class="sr-empty">正在加载问书索引…</div>';
+      preloadAssets(['ask_index.json'], function (ok) {
+        ask._loading = false;
+        if (!ok) { ask._fail = true; toast('问书索引加载失败，请检查网络', 1800); }
+        else { try { askEnsure(); } catch (e) {} }
+        askRun(q, fromVoice);
+      });
+      return;
+    }
+    return;
+  }
   if (!askEnsure()) {
     closeAsk();
     toast('问答索引不可用，已改用全文搜索', 2000);
@@ -3855,19 +3936,22 @@ function askJump(idx) {
   if (tts.active) stopTts();
   clearSelectionOnly();
   var bookId = d.f.b;
-  if (!cur.book || cur.bookId !== bookId || $('reader').classList.contains('hidden')) openBook(bookId, false);
-  var b = cur.book;
-  var ci = clamp(d.f.c, 0, b.chapters.length - 1);
-  if (d.k === 'faq') {
-    loadChapter(ci, { offset: d.f.s });
-    enterCustomSel(d.f.s, d.f.e, pageOfOffset(d.f.s));
-    setTimeout(function () { toast('已定位到原文（可听、可复制、可做日签）', 2200); }, 520);
-  } else {
-    loadChapter(ci, { page: 0 });
-    toast('已打开：' + d.f.t, 1700);
-  }
-  saveLast();
-  syncVoiceFab();
+  var go = function () {
+    var b = cur.book; if (!b) return;
+    var ci = clamp(d.f.c, 0, b.chapters.length - 1);
+    if (d.k === 'faq') {
+      loadChapter(ci, { offset: d.f.s });
+      enterCustomSel(d.f.s, d.f.e, pageOfOffset(d.f.s));
+      setTimeout(function () { toast('已定位到原文（可听、可复制、可做日签）', 2200); }, 520);
+    } else {
+      loadChapter(ci, { page: 0 });
+      toast('已打开：' + d.f.t, 1700);
+    }
+    saveLast();
+    syncVoiceFab();
+  };
+  if (!cur.book || cur.bookId !== bookId || $('reader').classList.contains('hidden')) openBook(bookId, false, null, go);
+  else go();
 }
 
 // ====================== 全局语音管家（翻页/朗读/开书/搜索/笔记/日签/听经） ======================
@@ -3964,28 +4048,35 @@ function findBookByVoice(t) {
 function assistantOpenBook(m) {
   var title = bookTitle(m.id);
   var chTitle = '';
-  if (m.ch != null) { try { chTitle = (getBook(m.id).chapters[m.ch] || {}).title || ''; } catch (e) {} }
-  var go = function () {
-    if (cur.bookId !== m.id || !cur.ready) openBook(m.id, false);
-    if (m.ch != null && cur.bookId === m.id && cur.ready) jumpChapter(m.ch);
-    agent.lastTarget = { bookId: m.id, ch: (m.ch != null ? m.ch : 0), title: chTitle || title };
-  };
+  if (m.ch != null) {
+    try {
+      var gbo = (assetAsyncOk() ? bookCache[m.id] : getBook(m.id));
+      chTitle = (gbo && gbo.chapters[m.ch] || {}).title || '';
+    } catch (e) {}
+  }
   var label = '《' + title + '》' + (chTitle ? ' · ' + chTitle : '');
+  var openAnd = function (afterOpen) {
+    var done = function () {
+      if (m.ch != null && cur.bookId === m.id && cur.ready) jumpChapter(m.ch);
+      agent.lastTarget = { bookId: m.id, ch: (m.ch != null ? m.ch : 0), title: chTitle || title };
+      if (afterOpen) { try { afterOpen(); } catch (e) {} }
+    };
+    if (cur.bookId !== m.id || !cur.ready) openBook(m.id, false, null, done);
+    else done();
+  };
   if (m.wantAudio && AUDIO_BOOKS[m.id]) {
     asst.pausedTts = false;
-    go();
-    audioPlay(0);
+    openAnd(function () { audioPlay(0); });
     toast('播放原音：' + label, 1800);
     return;
   }
   if (m.wantRead) {
     asst.pausedTts = false;
-    go();
-    if (cur.bookId === m.id && cur.ready) startTTS(0);   // 直接开读（不靠 setTimeout：息屏时定时器会被节流）
+    openAnd(function () { if (cur.bookId === m.id && cur.ready) startTTS(0); });   // 直接开读（不靠 setTimeout：息屏时定时器会被节流）
     toast('开始朗读：' + label, 1800);
     return;
   }
-  go();
+  openAnd(null);
   toast('已打开：' + label, 1600);
 }
 // ---------- 语音助手：实时听写 / 连续听 / 口头指令容错 ----------
@@ -4589,7 +4680,7 @@ function findChapterForCopy(name, preferClassic) {
   if (!pre.bookId) {
     var exactBook = asstBookByExactName(q);
     if (exactBook) {
-      var eb; try { eb = getBook(exactBook); } catch (e) { eb = null; }
+      var eb; try { eb = getBookCached(exactBook); } catch (e) { eb = null; }
       if (eb) {
         if (eb.chapters.length === 1) return { ok: true, bookId: exactBook, ch: 0, c: eb.chapters[0] };
         return { ok: false, reply: '《' + eb.title + '》一共 ' + eb.chapters.length + ' 篇，请说篇名或第几篇，比如“复制' + eb.title + '第一篇”' };
@@ -4602,7 +4693,7 @@ function findChapterForCopy(name, preferClassic) {
     var num = cnNum(mo[1]);
     if (!(num >= 1)) return { ok: false, reply: '没听清第几篇' };
     var bid = pre.bookId || cur.bookId || (agent.lastTarget && agent.lastTarget.bookId), bb;
-    try { bb = getBook(bid); } catch (e) { bb = null; }
+    try { bb = getBookCached(bid); } catch (e) { bb = null; }
     if (!bb) return { ok: false, reply: '请先打开一本书，再说第几篇' };
     if (num > bb.chapters.length) return { ok: false, reply: '《' + bb.title + '》一共 ' + bb.chapters.length + ' 篇' };
     return { ok: true, bookId: bid, ch: num - 1, c: bb.chapters[num - 1] };
@@ -4614,7 +4705,7 @@ function findChapterForCopy(name, preferClassic) {
   if (cur.bookId && ids.indexOf(cur.bookId) > 0) { ids.splice(ids.indexOf(cur.bookId), 1); ids.unshift(cur.bookId); }
   var hits = [], i, k;
   for (i = 0; i < ids.length; i++) {
-    var id = ids[i], b; try { b = getBook(id); } catch (e) { continue; }
+    var id = ids[i], b; try { b = getBookCached(id); } catch (e) { continue; }
     var chs = b.chapters;
     for (k = 0; k < chs.length; k++) {
       var t1 = chTitleNorm(chs[k].title), t2 = secNorm2(chs[k].title);
@@ -4632,7 +4723,7 @@ function findChapterForCopy(name, preferClassic) {
         var pn = pyh.slice(0, 3).map(function (h) { return '《' + h.title + '》'; }).join('、');
         return { ok: false, reply: '听音有好几篇：' + pn + '，请说第几篇或说全名' };
       }
-      var pgb; try { pgb = getBook(p0.bookId); } catch (e) { pgb = null; }
+      var pgb; try { pgb = getBookCached(p0.bookId); } catch (e) { pgb = null; }
       if (pgb && pgb.chapters[p0.ch]) return { ok: true, bookId: p0.bookId, ch: p0.ch, c: pgb.chapters[p0.ch] };
     }
     return { ok: false, reply: '没找到「' + q + '」这一篇：可以说“复制第 8 篇”，或带上书名，比如“复制观潮随笔 冬令进补全篇”' };
@@ -4716,7 +4807,7 @@ function agentTitlesInit() {
   if (AGENT_TITLES) return;
   AGENT_TITLES = [];
   catalog.forEach(function (b) {
-    var bk; try { bk = getBook(b.id); } catch (e) { return; }
+    var bk; try { bk = getBookCached(b.id); } catch (e) { return; }
     (bk.chapters || []).forEach(function (c, i) {
       var n = chTitleNorm(c.title); if (!n) return;
       AGENT_TITLES.push({ bookId: b.id, book: b.title, ch: i, title: c.title, n: n, py: pySeqOf(n) });
@@ -4732,7 +4823,7 @@ function agentFindChapters(name, onlyBookId) {
   var out = [];
   catalog.forEach(function (b) {
     if (onlyBookId && b.id !== onlyBookId) return;
-    var bk; try { bk = getBook(b.id); } catch (e) { return; }
+    var bk; try { bk = getBookCached(b.id); } catch (e) { return; }
     (bk.chapters || []).forEach(function (c, k) {
       var t1 = chTitleNorm(c.title), t2 = secNorm2(c.title), sc = 0;
       if (t1 === nq || (nq2 && t2 && t2 === nq2 && nq2.length >= 2)) sc = 1;
@@ -4823,7 +4914,7 @@ function agentQuickMatch(seg) {
 }
 function agentBookLabel(m) {
   var t = ''; try { t = bookTitle(m.id); } catch (e) {}
-  var ct = ''; if (m.ch != null) { try { ct = (getBook(m.id).chapters[m.ch] || {}).title || ''; } catch (e) {} }
+  var ct = ''; if (m.ch != null) { try { var gbl = (assetAsyncOk() ? bookCache[m.id] : getBook(m.id)); ct = (gbl.chapters[m.ch] || {}).title || ''; } catch (e) {} }
   var l = '《' + t + '》' + (ct ? ' · ' + ct : '');
   return (m.wantAudio && AUDIO_BOOKS[m.id] ? '播放原音：' : (m.wantRead ? '开始朗读：' : '已打开：')) + l;
 }
@@ -5614,6 +5705,17 @@ function dailySaveCfg(c) { saveJSON('ax_daily', { enabled: !!c.enabled, times: c
 function dailyFmt(min) { min = ((Math.round(+min || 0) % 1440) + 1440) % 1440; return ('0' + Math.floor(min / 60)).slice(-2) + ':' + ('0' + (min % 60)).slice(-2); }
 function dailyEnsure() {
   if (daily.items && daily.items.length) return daily.items;
+  if (assetAsyncOk() && !(Android.hasAsset && Android.hasAsset('daily.json'))) {
+    if (!daily._loading) {
+      daily._loading = true;
+      preloadAssets(['daily.json'], function () {
+        daily._loading = false; daily.items = null;
+        try { dailyEnsure(); renderDailyCard(); dailySyncSetUI(); } catch (e) {}
+        try { if (daily.open) openDaily(daily.slot, daily.custom ? daily.idx : undefined); } catch (e) {}
+      });
+    }
+    return daily.items || [];
+  }
   try { var j = JSON.parse(Android.readAsset('daily.json')); daily.items = (j && j.items) || []; } catch (e) { daily.items = []; }
   return daily.items;
 }
@@ -5773,21 +5875,24 @@ function dailyJump() {
   closeDaily();
   if (tts.active) stopTts();
   clearSelectionOnly();
-  if (!cur.book || cur.bookId !== it.b || $('reader').classList.contains('hidden')) openBook(it.b, false);
-  var b = cur.book; if (!b) return;
-  var ci = clamp(it.c || 0, 0, b.chapters.length - 1);
-  loadChapter(ci, { page: 0 });
-  var off = dailyFindInChapter(it.t, ci);
-  if (off) {
-    // 直接定位到该句所在页（避免从第 1 页长距离翻页动画），再高亮选中
-    loadChapter(ci, { offset: off.s });
-    enterCustomSel(off.s, off.e, pageOfOffset(off.s));
-    toast('已定位到原文（可听、可复制、可做日签）', 2200);
-  } else {
-    toast('已打开出处所在篇：' + cur.chapterTitle, 1800);
-  }
-  saveLast();
-  syncVoiceFab();
+  var go = function () {
+    var b = cur.book; if (!b) return;
+    var ci = clamp(it.c || 0, 0, b.chapters.length - 1);
+    loadChapter(ci, { page: 0 });
+    var off = dailyFindInChapter(it.t, ci);
+    if (off) {
+      // 直接定位到该句所在页（避免从第 1 页长距离翻页动画），再高亮选中
+      loadChapter(ci, { offset: off.s });
+      enterCustomSel(off.s, off.e, pageOfOffset(off.s));
+      toast('已定位到原文（可听、可复制、可做日签）', 2200);
+    } else {
+      toast('已打开出处所在篇：' + cur.chapterTitle, 1800);
+    }
+    saveLast();
+    syncVoiceFab();
+  };
+  if (!cur.book || cur.bookId !== it.b || $('reader').classList.contains('hidden')) openBook(it.b, false, null, go);
+  else go();
 }
 function dailySyncSetUI() {
   var c = dailyCfg();
