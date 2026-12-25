@@ -24,9 +24,11 @@
       <div class="shelf-title">安祥禅 · 电子书</div>
       <div class="shelf-sub">静心读经 · 智慧常明</div>
       <div class="shelf-tools">
-        <button class="chip-btn" onclick="App.openSearch()">搜索</button>
-        <button class="chip-btn" onclick="App.openSettings()">阅读设置</button>
-        <button class="chip-btn" onclick="App.openAbout()">关于</button>
+        <button class="tool-btn" onclick="App.openSearch()"><span class="tool-ico"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.6"/><path d="M16 16l4.3 4.3"/></svg></span><span class="tool-tx">搜索</span></button>
+        <button class="tool-btn" onclick="App.openSettings()"><span class="tool-ico tool-ico-aa">Aa</span><span class="tool-tx">阅读设置</span></button>
+        <button class="tool-btn" onclick="App.openAbout()"><span class="tool-ico tool-ico-i">i</span><span class="tool-tx">关于</span></button>
+        <button class="tool-btn tool-daily" onclick="App.openDaily()"><span class="tool-ico"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.5"/><path d="M12 3.4v2.1M12 18.5v2.1M3.4 12h2.1M18.5 12h2.1M5.9 5.9l1.5 1.5M16.6 16.6l1.5 1.5M18.1 5.9l-1.5 1.5M7.4 16.6l-1.5 1.5"/></svg></span><span class="tool-tx">经典摘录</span></button>
+        <button class="tool-btn tool-voice" onclick="App.openVoiceSel(true)"><span class="tool-ico"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3.2" width="6" height="10.6" rx="3"/><path d="M5.2 11.2a6.8 6.8 0 0 0 13.6 0"/><path d="M12 18v2.8"/><path d="M8.8 20.8h6.4"/></svg></span><span class="tool-tx">语音助手</span></button>
       </div>
     </div>
     <div id="continueCard" class="continue-card hidden" onclick="App.continueReading()">
@@ -56,6 +58,7 @@
         <div id="tbChapter" class="tb-chapter">—</div>
       </div>
       <div class="tb-actions">
+        <button class="tb-btn tb-voice" onclick="App.openVoiceSel(true)" aria-label="语音助手" title="语音助手"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3.2" width="6" height="10.6" rx="3"/><path d="M5.2 11.2a6.8 6.8 0 0 0 13.6 0"/><path d="M12 18v2.8"/><path d="M8.8 20.8h6.4"/></svg></button>
         <button class="tb-btn" onclick="App.openToc()" aria-label="目录">目录</button>
         <button class="tb-btn" onclick="App.openSearch()" aria-label="搜索">搜索</button>
         <button class="tb-btn" onclick="App.openNotes()" aria-label="笔记">笔记</button>
@@ -74,6 +77,7 @@
       <div id="tapRight" class="tap-zone right"></div>
     </div>
     <div id="selHandle" class="sel-handle" style="display:none"><i></i></div>
+    <div id="selHandleStart" class="sel-handle sel-handle-start" style="display:none"><i></i></div>
     <div id="dimLayer"></div>
 
     <div id="ttsBar" class="tts-bar hidden">
@@ -96,6 +100,8 @@
       <div class="tts-row3">
         <button class="tts-chip" id="ttsAutoChip" onclick="App.toggleAutoNext()">读完续下一篇</button>
         <button class="tts-chip" id="ttsRepeatChip" onclick="App.toggleRepeat()">单篇循环</button>
+        <button class="tts-chip" id="ttsFollowChip" onclick="App.toggleFollowChip()">跟读模式</button>
+        <button class="tts-chip" id="ttsSleepChip" onclick="App.openSleepSheet()">定时关闭</button>
       </div>
     </div>
 
@@ -122,7 +128,7 @@
 
     <div id="bottomBar" class="bottom-bar">
       <button class="bb-btn" onclick="App.prevPage()">‹ 上一页</button>
-      <input id="pageSlider" class="slider page-slider" type="range" min="0" max="0" value="0" oninput="App.onSliderInput(this.value)">
+      <input id="pageSlider" class="slider page-slider" type="range" min="0" max="0" value="0" oninput="App.onSliderInput(this.value)" onchange="App.onSliderChange(this.value)">
       <button class="bb-btn" onclick="App.nextPage()">下一页 ›</button>
     </div>
     <div id="pageInfo" class="page-info">第 1 页 / 共 1 页</div>
@@ -188,6 +194,11 @@
   <div id="settingsPanel" class="panel hidden">
     <div class="panel-head"><span class="panel-title">阅读设置</span><button class="panel-close" onclick="App.closePanels()">✕</button></div>
     <div class="panel-body settings-body">
+      <div class="set-group" id="langGroup">
+        <div class="set-row"><span class="set-label">语言 / Language</span><span class="set-val" id="langCurVal">简体中文</span></div>
+        <div class="lang-grid" id="langGrid"></div>
+        <div class="set-note" id="langNote">默认简体中文，中国读者保持纯中文。「繁體中文」已可用（标准繁体：只转字形、不改用词，界面、正文、目录、搜索、经典摘录全部显示繁体，搜索与语音输入会自动转回简体再匹配；点一下立即生效、不用重启 App，当前读到的页和打开的面板都不动）。其余外语语言包正在翻译制作中，做好后会逐个开放：选了哪种语言，就自动下载对应语言包，界面和书里的文字都换成那种语言；外国人可在自己的语言下面看一行中文原文对照。</div>
+      </div>
       <div class="set-group">
         <div class="set-label">主题配色</div>
         <div class="theme-row" id="themeRow"></div>
@@ -222,6 +233,26 @@
           <button class="seg" data-turn="scroll" onclick="App.setTurn('scroll')">上下滚动</button>
         </div>
       </div>
+      <div class="set-group" id="foldGroup">
+        <div class="set-label">白话译文（《杂阿含经》）</div>
+        <div class="seg-row" id="foldRow">
+          <button class="seg" data-fold="closed" onclick="App.setFoldDefault('closed')">默认折叠 · 先读原文</button>
+          <button class="seg" data-fold="open" onclick="App.setFoldDefault('open')">默认展开</button>
+        </div>
+        <div class="set-note">《杂阿含经》每经先显示大正藏原文，原文下方有「展开白话译文」按钮，点开可看悟慈法师的白话；看完点「收起白话译文」折回。这里可选打开每经时译文是折叠还是展开，阅读时每经也能单独点按钮切换。</div>
+      </div>
+      <div class="set-group" id="anGroup">
+        <div class="set-label">语音助手「如意」</div>
+        <div class="seg-row" id="wakeRow">
+          <button class="seg" id="wakeOnBtn" data-wake="on" onclick="App.setAnWake(true)">用 App 时喊“如意”唤醒：开</button>
+          <button class="seg" id="wakeOffBtn" data-wake="off" onclick="App.setAnWake(false)">关</button>
+        </div>
+        <div class="set-note" style="margin-top:8px">开着时：在用 App 时直接说“如意”（例如“如意，声音调大一点”“如意，复制全篇”“如意，打开心经”）就能唤醒如意，不用先点麦克风；只说“如意”会应一声“如意在，请说”，然后接着说指令。点开语音助手或顶栏小麦克风也会直接开始听。</div>
+        <div class="seg-row" style="margin-top:10px">
+          <button class="seg" id="anOnlineBtn" onclick="App.toggleAnOnline()">如意长期在线（息屏/后台也待命）：关</button>
+        </div>
+        <div class="set-note" id="anOnlineNote">长期在线：开了以后退出 App、锁屏息屏也继续待命（通知栏常驻一条「如意待命中」，点它回到 App），可在通知栏或这里随时关闭；一直占用麦克风会更耗电，部分手机会自动清理后台，如发现不灵可重新打开 App 或关掉重开。</div>
+      </div>
       <div class="set-group">
         <div class="set-row"><span class="set-label">自定义背景图</span><span class="set-val" id="bgState">未设置</span></div>
         <div class="seg-row">
@@ -251,7 +282,7 @@
         </div>
       </div>
       <div class="set-group">
-        <div class="set-row"><span class="set-label">版本与更新</span><span class="set-val" id="verVal">v1.9.10</span></div>
+        <div class="set-row"><span class="set-label">版本与更新</span><span class="set-val" id="verVal">v1.11.11</span></div>
         <div class="seg-row">
           <button class="seg" onclick="App.checkUpdate(true)">检查更新</button>
         </div>
@@ -326,18 +357,18 @@
       <div class="modal-title">关于</div>
             <div class="about-text">
         <div class="about-h">安祥禅 · 电子书</div>
-        <div class="about-ver">版本 1.9.10 &nbsp;·&nbsp; 14 部 / 563 篇（品）&nbsp;·&nbsp; 全文已内置，阅读无需联网</div>
-        <p class="about-lead">本应用收录耕云导师讲词、文集、安祥禅的入门与深造方法及禅宗要典共 14 部，全部内容已内置在安装包中，离线也能读。书中的高亮、划线、笔记、标签与阅读进度均保存在本机。</p>
+        <div class="about-ver">版本 1.11.11 &nbsp;·&nbsp; 15 部 / 1919 篇（品）&nbsp;·&nbsp; 全文已内置，阅读无需联网</div>
+        <p class="about-lead">本应用收录耕云导师讲词、文集、安祥禅的入门与深造方法、禅宗要典及《杂阿含经》共 15 部，全部内容已内置在安装包中，离线也能读。书中的高亮、划线、笔记、标签与阅读进度均保存在本机。</p>
 
         <div class="about-sec">一、内容目录</div>
-        <div class="about-cnt">共 14 部 · 563 篇（品）</div>
+        <div class="about-cnt">共 15 部 · 1919 篇（品）</div>
         <div class="about-grp">安祥禅 · 耕云导师讲词<span>3 部 · 44 篇</span></div>
       <ul class="about-bk">
         <li><span>安祥禅·第一集</span><em>12 篇</em></li>
         <li><span>安祥禅·第二集</span><em>10 篇</em></li>
         <li><span>安祥禅·第三集</span><em>22 篇</em></li>
       </ul>
-        <div class="about-grp">耕云导师文集<span>4 部 · 323 篇</span></div>
+        <div class="about-grp">耕云导师文集<span>4 部 · 283 篇</span></div>
       <ul class="about-bk">
         <li class="has-sub"><div class="r"><span>观潮随笔</span><em>207 篇</em></div><div class="about-part">第一辑 世说<span>74 篇</span></div><ol class="about-sub"><li>东引八景</li><li>平 淡</li><li>说 莲</li><li>新 趣</li><li>宗教与科学</li><li>自 然</li><li>最占便宜</li><li>本性与本能</li><li>寂寞与无聊</li><li>苦与乐</li><li>根本问题</li><li>生与死</li><li>立 命</li><li>光彩与美丽</li><li>善 生</li><li>卜筮之学</li><li>相随心转</li><li>命由己立</li><li>自求多福</li><li>克享天年</li><li>莫怨苦难</li><li>儒家的人性观点</li><li>人天极则</li><li>仁为德本</li><li>大人与小人</li><li>中 庸</li><li>人欲即天理</li><li>冬令进补</li><li>义 犬</li><li>傻 狗</li><li>为己之道</li><li>克念作圣</li><li>殷忧启圣</li><li>学道贵专</li><li>心 死</li><li>学问的造极</li><li>生命力</li><li>得 计</li><li>平安是福</li><li>主 静</li><li>道长魔自消</li><li>文人宜学佛法</li><li>择 友</li><li>如果你</li><li>俊哉渊明</li><li>佛儒兼弘</li><li>业 障</li><li>心为形主</li><li>祸福之机</li><li>喜 悦</li><li>平 怀</li><li>神佛殊途</li><li>人兽之别</li><li>幸福的基础</li><li>谈音乐</li><li>麻将之害</li><li>惜 福</li><li>家</li><li>戒 懒</li><li>爱惜光阴</li><li>时间即生命</li><li>价值观点</li><li>知识即智慧</li><li>知不足</li><li>灵 感</li><li>相说——谈组织</li><li>无题之一</li><li>无题之二</li><li>无题之三</li><li>拥炉夜话</li><li>拥炉续话<i class="about-ss">· 续谈佛法基本精神</i></li><li>记马大士二三事</li><li>《醉菩提》与我</li><li>梦 呓</li></ol><div class="about-part">第二辑 法尘<span>59 篇</span></div><ol class="about-sub"><li>自性的礼赞</li><li>涅槃三告</li><li>悟、修、证</li><li>信</li><li>无无明</li><li>诸行是常</li><li>佛法贵修</li><li>福慧双修</li><li>中华佛法之创生</li><li>二乘一贯</li><li>法 眼</li><li>内 典</li><li>外 道</li><li>如 来</li><li>法 界</li><li>如幻三摩地</li><li>恶源，罪薮</li><li>自 觉</li><li>觉与不觉</li><li>心经总纲</li><li>金刚经之殊胜</li><li>念 佛</li><li>是法平等</li><li>人本宗教</li><li>能仁成佛</li><li>正 见</li><li>心</li><li>垛生招箭</li><li>空 空</li><li>解行相应</li><li>存感恩想</li><li>菩萨行的特色</li><li>中 道</li><li>无念而念</li><li>智慧解脱——大乘心</li><li>业力不灭</li><li>因 果</li><li>报 应</li><li>果报昭彰</li><li>莫忘本</li><li>化 境</li><li>直心是道场</li><li>佛法是什么</li><li>缘 生</li><li>众生非佛</li><li>泥迹失神</li><li>阳明之学</li><li>菩萨畏因</li><li>妙宝心</li><li>空与有</li><li>解脱的捷径</li><li>斯人断语</li><li>无明尽</li><li>珍护自心</li><li>慧 命</li><li>观 心</li><li>理得心安</li><li>诸佛心要</li><li>福德与功德</li></ol><div class="about-part">第三辑 禅垢<span>74 篇</span></div><ol class="about-sub"><li>达摩西来的使命</li><li>应无所住而生其心</li><li>悟 道</li><li>缘起性空</li><li>去 垢</li><li>证道歌</li><li>方 便</li><li>心通与说通</li><li>无心乃合道</li><li>一念万年</li><li>教外别传</li><li>理极必反</li><li>门庭设施</li><li>明心难</li><li>用心难</li><li>三 关</li><li>去偷心</li><li>圆 定</li><li>善看语录</li><li>衣法传授</li><li>大家风范</li><li>斯 事</li><li>疑 团</li><li>禅贵乎参</li><li>禅贵途中得力</li><li>棒 喝</li><li>法 病</li><li>禅 患</li><li>修行趁早</li><li>莫着相</li><li>头正尾正</li><li>解脱深坑</li><li>释 虑</li><li>葛 藤</li><li>直心是道场</li><li>主人公</li><li>学须志坚</li><li>心与佛</li><li>生死本</li><li>见性成佛</li><li>本立道生</li><li>法 缚</li><li>金刚心</li><li>禅不恁么（一）</li><li>禅不恁么（二）</li><li>禅风日下</li><li>寒山非禅</li><li>禅的绝对自由</li><li>铃木的禅</li><li>求人不如求己</li><li>向上事</li><li>答问难者</li><li>曹溪一滴</li><li>保 任</li><li>禅之定</li><li>刹 那</li><li>本来面目</li><li>祇这些子</li><li>不二法门</li><li>禅的性格</li><li>禅贵悟</li><li>大死大活</li><li>第一公案</li><li>不立文字</li><li>铁馒头</li><li>坐 禅</li><li>禅无可匹拟</li><li>禅与禅定</li><li>悟 征</li><li>再谈禅与禅定</li><li>魔</li><li>法无顿渐</li><li>肺腑之言</li><li>禅者的画像</li></ol></li>
         <li><span>耕云解惑录（第一集 · 第二集）</span><em>21 篇</em></li>
@@ -348,7 +379,7 @@
       <ul class="about-bk">
         <li><span>安祥禅实修心要</span><em>45 篇</em></li>
       </ul>
-        <div class="about-grp">禅宗要典<span>6 部 · 191 篇</span></div>
+        <div class="about-grp">经论 · 禅宗要典<span>7 部 · 1547 篇（经）</span></div>
       <ul class="about-bk">
         <li><span>金刚经</span><em>1 篇</em></li>
         <li><span>六祖坛经</span><em>10 品</em></li>
@@ -356,6 +387,7 @@
         <li><span>大悲咒</span><em>2 篇</em></li>
         <li><span>圆悟心要</span><em>149 篇</em></li>
         <li class="has-sub"><div class="r"><span>正法心传</span><em>28 篇</em></div><ol class="about-sub"><li>七佛传法偈</li><li>觉林菩萨偈</li><li>文殊说般若经</li><li>无染觉性直观自行解脱之道</li><li>杖指教授</li><li>菩提达摩大师血脉论</li><li>菩提达摩大师悟性论</li><li>菩提达摩大师破相论</li><li>菩提达摩大师无心论</li><li>菩提达摩大师息诤论</li><li>菩提达摩大师入道四行观</li><li>信心铭</li><li>方寸论</li><li>入道安心要方便法门</li><li>最上乘论</li><li>永嘉证道歌</li><li>马祖道一禅师语录</li><li>百丈怀海禅师语录</li><li>黄檗山断际禅师传心法要</li><li>高丽国普照禅师修心诀</li><li>镇州临济慧照禅师语录</li><li>顿悟入道要门论</li><li>初祖菩提达摩大师安心法门</li><li>顿悟入道要门论后序</li><li>真心直说</li><li>志公禅师颂偈诗</li><li>心王铭</li><li>荷泽大师显宗记</li></ol></li>
+        <li><span>杂阿含经</span><em>1356 经</em>（原文为主，白话译文可折叠）</li>
       </ul>
 
         <div class="about-sec">二、联系方式</div>
@@ -371,7 +403,15 @@
 
         <div class="about-sec">三、使用要点</div>
         <ul class="about-tips">
-          <li>书架顶部与阅读界面都有「搜索」，可按书名、篇名或正文检索全书，点结果直接跳到对应段落并标出所在段。</li>
+          <li>「☀ 经典摘录」：每天早 7:00、午 12:00、晚 19:00 各推送一条经典法语到手机通知栏（本地定时，不联网、不耗流量；点通知直接打开那一句，可听、可复制、做成日签、看原文）；3410 条轮换；书架顶部「经典摘录」按钮随时打开，页下方「⏰ 每日三次推送」可开关、改时间、发测试通知。</li>
+          <li>「🎤 语音助手」：入口在书架「语音助手」和阅读页顶栏的小麦克风；点一下直接说（应用内实时听写，不跳系统界面，说完自动执行，可选「连续听」接着说下一条）：翻页（“下一页 / 上一页”）、朗读（“读这一章 / 停 / 继续 / 下一句”）、音量（“大声一点 / 小声一点 / 音量调到 80 / 静音”）、语速（“快一点 / 慢一点”）、字号与主题（“字大一点 / 夜间模式”）、开书（“打开心经 / 读金刚经 / 播放大悲咒原音”）、搜索、目录、记笔记、做日签、定时关闭（点一下可选 10–180 分钟）、跟读；也能直接问书里的问题。按句选段复制：“① 起点 / ② 终点”旁的 🎤 也是应用内直接说，说完自动填进输入框（也可直接打字），语音的同音字（如“安详之美”→“安祥之美”）会按读音自动对上书里的原字，点「开始选中并复制」；只记得开头时，翻到要停的那一页说“到这里”即可选到本页末尾，面板右上角「收起」可先最小化去翻页，起点（说的或打的）都会记住。说错了没关系，带不带“请 / 帮我 / 吧”都能听懂。</li>
+          <li>「📖 问书（离线）」：对着手机问“妄念很多怎么办 / 什么叫保任 / 脾气大怎么对治”，或点问书面板里的常见问题，会从全书的问答与原文中离线找出最贴近的几段，用书里的原话回答并标明出处；点「🔊 听答案」用系统语音念出来，点「看原文」直接跳到原文并选中。全部在本机完成，不联网、不花钱。</li>
+          <li>听经助手：朗读条上有「跟读模式」（读一句停 3～4 秒等你跟读，再读下一句；语音说“读一句停三秒我跟读”可自定义秒数）与「定时关闭」（点一下弹出选择：10 / 15 / 30 / 45 / 60 / 90 / 120 / 180 分钟任选，或取消定时；也可直接说“30分钟后停”），到点自动暂停朗读；朗读中调语速（朗读条滑块或说“快一点 / 慢一点”）立即生效，从当前这句起按新语速重读。</li>
+          <li>《杂阿含经》（50 卷 1356 经，大正藏校订原文＋悟慈法师白话）：每经先显示原文，原文下方有「展开白话译文」按钮，点开看白话（先列「本经叙述」提要，再列译文），点「收起白话译文」折回；有校勘记的 12 经在原文后以小字注出，经号与来源标在卷名下方；可在「阅读设置 → 白话译文」选择默认折叠（先读原文）或默认展开；朗读、选段只作用于当前显示的文字（折叠时读原文，展开后连白话一起读）。</li>
+      <li>「繁體中文」：阅读设置 →「语言 / Language」里选「繁體中文」，界面、书架、正文、目录、搜索、经典摘录、关于页全部转成标准繁体（只转字形、不改用词）；搜索与语音输入会自动转回简体再匹配原文；复制出去的文字也是繁体；切回「简体中文」同样一键切换。</li>
+      <li>「语音助手 · 如意」：给语音助手起了名字叫“如意”。用 App 时直接说“如意，声音调大一点”“如意，复制全篇”“如意，打开心经”就能唤醒并执行，也可以只喊“如意”等她应一声“如意在，请说”再接着说指令（设置 →「语音助手『如意』」可关掉或保持开启）；“如意长期在线”打开后，退出 App、锁屏息屏也继续待命（通知栏会常驻「如意待命中」，会更耗电，可随时关闭）。点书架「语音助手」或阅读页顶栏小麦克风，面板打开的同时直接开始听，不用再点圆形麦克风；<b>持续聆听</b>：说完一句自动接着听下一句，可以一直说下去（朗读中也能直接插话，听到的不是指令就安静忽略、不打断朗读），只有点一下麦克风（■ 停）或关闭面板才停止。<br>「小 Agent」：能听上下文——记得当前读到哪本哪篇哪页、刚才读的是哪一篇，会说“我刚才说到哪了”“这一篇多少页”“再读一遍刚才那篇”；<b>多步指令</b>会拆开依次做，如“读读心经，然后慢一点，三十分钟后停”“打开观潮随笔，找冬令进补读给我听”；带篇名的说法都能认（读读 / 读一读 / 念一念 / 听听 / 打开 + 篇名，字听错了按读音猜），同名的篇有好几处时会先问“要哪一篇？第 1 个还是第 2 个？”；实在没听清会猜一个最像的篇名问“你是想读《X》吗？说‘对’就开始”。<b>用完即收</b>：指令执行完（翻页、打开某篇、复制、记笔记等）面板会自动收起，想再下指令喊一声“如意”就重新展开；只有需要你接着回答（问你要哪一篇、确认“对/不”）时面板才留着。<b>息屏也能喊如意</b>：朗读时自动守着麦克风（通知栏显示「朗读中 · 如意待命中」），锁屏/黑屏下喊“如意，下一页”“如意，停”“如意，读读证道歌”都能应；篇名听岔了会按读音猜（把“义犬”听成“一拳”也能认出《义 犬》）；说“打开某一篇文章”会先反问要哪一篇，答篇名或“第几篇”即可。</li>
+      <li>语音复制：“如意，复制全篇 / 复制这一篇 / 复制整篇”复制当前这一篇全文；“如意，复制冬令进补全篇 / 冬令进补全文 / 复制《心经》/ 复制第八篇”复制指定的一篇（如《观潮随笔》里的小篇幅，说篇名或第几篇即可）；“如意，复制第一节 / 复制《安祥是什么》这一节”复制当前这一篇里的某一个小节（按篇内小标题分段）。</li>
+      <li>书架顶部与阅读界面都有「搜索」，可按书名、篇名或正文检索全书，点结果直接跳到对应段落并标出所在段（命中折叠译文里的句子会自动展开译文）。</li>
           <li>长按选中文字，可高亮、划线、写笔记、加标签、复制、生成「安祥禅日签」或从那句话开始朗读；拖选时工具条会自动隐藏、手柄拖到页面底部时工具条自动挪到上方，不挡光标；拖到本页最后一个字不会自动乱翻页，点工具条里的「下一页 ▸」才翻到下一页（一次只翻一页，并在下一页开头保留约十来个字、带可拖动手柄），翻页时工具条始终保留。</li>
           <li>「安祥禅日签」：6 套模板（横版：顶栏墨绿、暖金顶带、素白细线、青岚、暖杏；竖版：朱砂侧栏），可调字体（宋体/楷体/黑体）、字号、文字位置，竖版模板可调「每列字数」；文字、背景、色块颜色都可以改，点色块打开取色器（左侧色相、中间选深浅浓淡、底部调明度，取色器右侧留白处可上下滑动页面），也支持「还原默认」回到内置配色；可从相册选图或选水墨素材作叠加图并调透明度（文字显示在图片上层）；叠加图与透明度会自动记住，下次沿用；每张自动加随机纸纹，同一模板同一句话每次生成的文件也各不相同。可保存到相册或直接分享给微信/QQ 好友、QQ 群。</li>
           <li>朗读可在「设置 → 朗读声音」里选择手机系统语音（默认，离线可用）或云扬声（云扬原声，需联网；断网时自动改用系统语音）；支持锁屏/黑屏后继续朗读，并在通知栏、锁屏界面控制。语速可在朗读条上随时调整；朗读条上还可切换「读完续下一篇」与「单篇循环」；点朗读条上的「▾」可把播放器收起为右下角小按钮，朗读不中断。</li>
@@ -382,14 +422,189 @@
         <div class="about-sec">四、声明</div>
         <p>本应用内容仅作学习交流，禁止商用。书籍文字整理自公开流通版本，若有错漏，欢迎通过公众号指正。</p>
 
-        <div class="about-dim">安祥禅 · 电子书 &nbsp;v1.9.10</div>
+        <div class="about-dim">安祥禅 · 电子书 &nbsp;v1.11.11</div>
       </div>
       <div class="modal-actions"><button class="mbtn primary" onclick="App.closeAbout()">知道了</button></div>
     </div>
   </div>
 
+  <!-- 已记住起点提示条：翻页后点它（或顶栏🎤）就能说终点 -->
+  <div id="voiceHint" class="voice-hint hidden" onclick="App.openVoiceSel()">
+    <span class="voice-hint-mic">🎤</span>
+    <span id="voiceHintText">已记住起点 — 翻页后点这里说终点</span>
+    <button class="voice-hint-x" onclick="event.stopPropagation();App.clearVoiceArm()" aria-label="取消">✕</button>
+  </div>
+
+  <!-- 语音助手：一句话翻页 / 朗读 / 开书 / 问书 / 记笔记 / 做日签 / 定时 / 跟读；也可按句选段 -->
+  <div id="voiceSelModal" class="vsel-modal hidden">
+    <div class="vsel-box vsel-assistant vasst">
+      <div class="vsel-head">
+        <div class="vsel-title">语音助手 · 如意</div>
+        <div class="vasst-head-right">
+          <button class="vasst-mini on" id="asstContBtn" onclick="App.asstToggleCont()">连续听 开</button>
+          <button class="vasst-mini" onclick="App.minVoiceSel()" aria-label="收起">收起</button>
+          <button class="panel-close" onclick="App.closeVoiceSel()" aria-label="关闭">✕</button>
+        </div>
+      </div>
+      <div class="vasst-tabs" role="tablist">
+        <button class="vasst-tab active" id="asstTabSay" role="tab" onclick="App.asstTab('say')">说指令</button>
+        <button class="vasst-tab" id="asstTabSel" role="tab" onclick="App.asstTab('sel')">按句选段复制</button>
+      </div>
+      <div id="asstPaneSay" class="vasst-pane">
+        <div class="vasst-stage">
+          <button id="asstMic" class="vasst-mic" onclick="App.assistantSay()" aria-label="点一下说话">
+            <span class="vasst-ring"></span><span class="vasst-ring r2"></span>
+            <span class="vasst-ico">🎤</span>
+          </button>
+          <div id="asstLive" class="vasst-live">正在听…直接说就行（说完自动接着听）</div>
+          <div id="asstHint" class="vasst-hint">可以直接说：读读证道歌 · 慢一点 · 下一页 · 复制义犬全文 · 打开某一篇文章 · 我刚才说到哪了</div>
+        </div>
+        <div id="asstLast" class="vasst-last hidden"></div>
+        <div class="asst-chips vasst-chips">
+          <button class="asst-chip" onclick="App.assistantChip('上一页')">上一页</button>
+          <button class="asst-chip" onclick="App.assistantChip('下一页')">下一页</button>
+          <button class="asst-chip" onclick="App.assistantChip('读这一章')">读这一章</button>
+          <button class="asst-chip" onclick="App.assistantChip('复制全篇')">复制全篇</button>
+          <button class="asst-chip" onclick="App.assistantChip('停')">停</button>
+          <button class="asst-chip" onclick="App.assistantChip('大声一点')">大声一点</button>
+          <button class="asst-chip" onclick="App.assistantChip('小声一点')">小声一点</button>
+          <button class="asst-chip" onclick="App.assistantChip('字大一点')">字大一点</button>
+          <button class="asst-chip" onclick="App.assistantChip('打开心经')">打开心经</button>
+          <button class="asst-chip" onclick="App.assistantChip('回书架')">回书架</button>
+          <button class="asst-chip" onclick="App.assistantChip('经典摘录')">经典摘录</button>
+          <button class="asst-chip" onclick="App.assistantChip('30分钟后停')">30分钟后停</button>
+          <button class="asst-chip" onclick="App.assistantChip('跟读')">跟读</button>
+          <button class="asst-chip" onclick="App.assistantChip('把这段记下来')">把这段记下来</button>
+          <button class="asst-chip" onclick="App.assistantChip('做成日签')">做成日签</button>
+          <button class="asst-chip" onclick="App.assistantChip('帮助')">帮助</button>
+        </div>
+        <div class="vsel-line vsel-asst-line">
+          <input id="asstInput" class="vsel-input" placeholder="也可以打字：读读证道歌 / 慢一点 / 复制全篇" onkeydown="if(event.key==='Enter'||event.keyCode===13){event.preventDefault();App.assistantRunInput();}">
+          <button class="vsel-mic vsel-go-mini" onclick="App.assistantRunInput()">执行</button>
+        </div>
+      </div>
+      <div id="vselSelBox" class="hidden">
+        <div id="vselArmedTip" class="vsel-armed-tip hidden"></div>
+        <div id="vselLive" class="vsel-live hidden"></div>
+        <div class="vsel-field">
+          <div class="vsel-lab">① 起点</div>
+          <div class="vsel-line">
+            <input id="vselFrom" class="vsel-input" oninput="App.vselInputSync()" placeholder="说这句话的开头，或直接打字">
+            <button class="vsel-mic" data-vsel-listen="from" onclick="App.voiceSay('from')" aria-label="说起点">🎤</button>
+          </div>
+        </div>
+        <div class="vsel-field">
+          <div class="vsel-lab">② 终点</div>
+          <div class="vsel-line">
+            <input id="vselTo" class="vsel-input" oninput="App.vselInputSync()" placeholder="说最后一句，或直接打字">
+            <button class="vsel-mic" data-vsel-listen="to" onclick="App.voiceSay('to')" aria-label="说终点">🎤</button>
+          </div>
+        </div>
+        <div class="vsel-tip">选起点（说或打字）→ 点「收起」→ 翻到要停的那一页 → 点顶部提示条或顶栏 🎤 说最后一句；只记得开头就说「到这里」。</div>
+        <div class="vsel-btns">
+          <button class="vsel-go" onclick="App.voiceSelectGo()">开始选中并复制</button>
+          <button class="vsel-close" onclick="App.minVoiceSel()">收起</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 离线问书：从书里找最贴近的问答/原文，用原话回答（不联网） -->
+  <div id="askModal" class="vsel-modal ask-modal hidden">
+    <div class="vsel-box ask-box">
+      <div class="vsel-head">
+        <div class="vsel-title">📖 问书</div>
+        <button class="panel-close" onclick="App.closeAsk()" aria-label="关闭">✕</button>
+      </div>
+      <div class="vsel-tip">离线查找：从书里的问答与原文中找出最贴近的几段，<b>用书里的原话回答</b>。不联网、不花钱。</div>
+      <div class="vsel-line">
+        <input id="askInput" class="vsel-input" placeholder="比如：妄念很多怎么办 / 什么叫保任" onkeydown="if(event.key==='Enter'||event.keyCode===13){event.preventDefault();App.askInputGo();}">
+        <button class="vsel-mic" data-vsel-listen="ask" onclick="App.askSay()" aria-label="语音提问">🎤</button>
+        <button class="vsel-mic vsel-go-mini" onclick="App.askInputGo()">查找</button>
+      </div>
+      <div id="askLive" class="vsel-live hidden"></div>
+      <div id="askInfo" class="ask-info"></div>
+      <div id="askBody" class="ask-body"></div>
+    </div>
+  </div>
+
+  <!-- 经典摘录（原名“今日法语”）：每天早/午/晚三条 + 每日三次推送设置 -->
+  <div id="dailyModal" class="daily-modal hidden">
+    <div class="daily-box">
+      <div class="daily-head">
+        <div class="daily-title">☀ 经典摘录</div>
+        <button class="panel-close" onclick="App.closeDaily()" aria-label="关闭">✕</button>
+      </div>
+      <div class="daily-date" id="dailyDate"></div>
+      <div class="daily-tabs" id="dailyTabs">
+        <button class="dtab active" data-slot="0" onclick="App.dailyTab(0)">早 · 07:00</button>
+        <button class="dtab" data-slot="1" onclick="App.dailyTab(1)">午 · 12:00</button>
+        <button class="dtab" data-slot="2" onclick="App.dailyTab(2)">晚 · 19:00</button>
+      </div>
+      <div class="daily-card">
+        <span class="dtheme" id="dailyTheme">—</span>
+        <div class="dtext" id="dailyText">—</div>
+        <div class="dsrc" id="dailySrc">—</div>
+        <div class="daily-btns">
+          <button id="dailySpeakBtn" onclick="App.dailySpeak()">🔊 听</button>
+          <button onclick="App.dailyCopy()">复制</button>
+          <button onclick="App.dailyDiary()">做日签</button>
+          <button onclick="App.dailyJump()">看原文</button>
+        </div>
+        <div class="daily-nav">
+          <button onclick="App.dailyPrev()">‹ 上一句</button>
+          <button onclick="App.dailyRandom()">换一句</button>
+          <button onclick="App.dailyNext()">下一句 ›</button>
+        </div>
+        <div class="daily-count" id="dailyCount"></div>
+      </div>
+      <div class="daily-set">
+        <div class="daily-set-head" onclick="App.toggleDailySet()"><span>⏰ 每日三次推送 <small>（早 7 点 · 午 12 点 · 晚 7 点）</small></span><span id="dailySetArrow">▾</span></div>
+        <div id="dailySetBody" class="daily-set-body hidden">
+          <div class="ds-row"><span class="ds-lab">每天推送</span><button class="ds-seg" id="dailyOnBtn" onclick="App.dailyToggle()">开</button><span class="ds-note" id="dailyStateNote"></span></div>
+          <div class="ds-row">
+            <span class="ds-lab">早</span><button class="ds-time" id="dailyT0" onclick="App.dailyPickTime(0)">07:00</button>
+            <span class="ds-lab" style="margin-left:6px">午</span><button class="ds-time" id="dailyT1" onclick="App.dailyPickTime(1)">12:00</button>
+            <span class="ds-lab" style="margin-left:6px">晚</span><button class="ds-time" id="dailyT2" onclick="App.dailyPickTime(2)">19:00</button>
+          </div>
+          <div class="ds-note" id="dailyNote">点时间可修改。推送在手机本地定时，不联网、不耗流量；点通知直接打开这一句。</div>
+          <div class="ds-row">
+            <button class="ds-btn" onclick="App.dailyTest()">发一条测试通知</button>
+            <button class="ds-btn" onclick="App.dailyOpenNotifSettings()">通知权限设置</button>
+          </div>
+        </div>
+      </div>
+      <div class="daily-tips">每天早、午、晚各推送一条经典摘录（共 3410 条轮换，约三年不重复）；也可以在书架上直接点「经典摘录」查看、听、复制或做成日签。</div>
+    </div>
+  </div>
+
+  <!-- 定时关闭：可选时长（点朗读条“定时关闭”或语音说“定时关闭”弹出） -->
+  <div id="sleepSheet" class="sleep-modal hidden" onclick="if(event.target===this)App.closeSleepSheet()">
+    <div class="sleep-box">
+      <div class="sleep-head">
+        <div class="sleep-title">⏰ 定时关闭</div>
+        <button class="panel-close" onclick="App.closeSleepSheet()" aria-label="关闭">✕</button>
+      </div>
+      <div id="sleepSheetTip" class="sleep-tip">选多久后自动暂停朗读？</div>
+      <div class="sleep-grid">
+        <button class="sleep-opt" onclick="App.sleepPick(10)"><b>10</b><span>分钟</span></button>
+        <button class="sleep-opt" onclick="App.sleepPick(15)"><b>15</b><span>分钟</span></button>
+        <button class="sleep-opt" onclick="App.sleepPick(30)"><b>30</b><span>分钟</span></button>
+        <button class="sleep-opt" onclick="App.sleepPick(45)"><b>45</b><span>分钟</span></button>
+        <button class="sleep-opt" onclick="App.sleepPick(60)"><b>60</b><span>分钟</span></button>
+        <button class="sleep-opt" onclick="App.sleepPick(90)"><b>90</b><span>分钟</span></button>
+        <button class="sleep-opt" onclick="App.sleepPick(120)"><b>120</b><span>分钟</span></button>
+        <button class="sleep-opt" onclick="App.sleepPick(180)"><b>180</b><span>分钟</span></button>
+      </div>
+      <button id="sleepCancelBtn" class="sleep-cancel hidden" onclick="App.sleepPick(0)">取消定时</button>
+      <div class="sleep-note">到点自动暂停朗读，进度会保留；也可以对语音助手说“45分钟后停”“1小时后停”。</div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
 </div>
+<script src="pinyin_map.js"></script>
+<script src="trad_map.js"></script>
 <script src="web-shim.js"></script>
 <script src="app.js"></script>
 </body>

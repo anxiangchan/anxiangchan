@@ -5,7 +5,7 @@
  */
 (function () {
   'use strict';
-  var VER_CODE = 30, VER_NAME = '1.9.10';
+  var VER_CODE = 47, VER_NAME = '1.11.11';
 
   function fire(ev, payload) {
     try { if (window.App && App.nativeEvent) App.nativeEvent(ev, payload); } catch (e) {}
@@ -131,7 +131,8 @@
     ttsStop: function () { T.on = false; if (synth) { try { synth.cancel(); } catch (e) {} } fire('ttsState', { state: 'stopped', mode: 'offline' }); },
     ttsNext: function () { if (!T.on) return; if (synth) { try { synth.cancel(); } catch (e) {} } speakIdx(T.idx + 1); },
     ttsPrev: function () { if (!T.on) return; if (synth) { try { synth.cancel(); } catch (e) {} } speakIdx(Math.max(0, T.idx - 1)); },
-    ttsSetRate: function (r) { T.rate = +r || 0; },
+    ttsSetRate: function (r) { T.rate = +r || 0; if (T.on && synth) { try { synth.cancel(); } catch (e) {} speakIdx(T.idx); } },
+    ttsSeek: function (i) { if (!T.on) return; if (synth) { try { synth.cancel(); } catch (e) {} } speakIdx(Math.max(0, Math.min(T.texts.length - 1, +i || 0))); },
     isTtsRunning: function () { return !!(T.on && synth); }
   };
 
@@ -218,6 +219,7 @@
     if (!window.fetch) return;
     fetch(url + (url.indexOf('?') >= 0 ? '&' : '?') + '_=' + Date.now()).then(function (r) { return r.json(); }).then(function (j) {
       if (!j) return;
+      fire('updateChecked', { ok: true, hasNew: j.versionCode > VER_CODE });
       if (j.versionCode > VER_CODE) {
         if (!silent) {
           try {
@@ -226,8 +228,80 @@
           } catch (e) {}
         }
       } else if (!silent) toast('已是最新版本（网页版随页面自动更新）', 1800);
-    }).catch(function () { if (!silent) toast('检查更新失败：请检查网络', 1600); });
+    }).catch(function () { fire('updateChecked', { ok: false }); if (!silent) toast('检查更新失败：请检查网络', 1600); });
   }
+
+  // ---------- 问书答案朗读（系统语音） ----------
+  var plainSpeech = { on: false };
+  function stopPlain() {
+    plainSpeech.on = false;
+    try { if (synth) synth.cancel(); } catch (e) {}
+    fire('plainTtsState', { state: 'stopped' });
+  }
+  function speakPlain(text, rate) {
+    text = String(text == null ? '' : text);
+    if (!synth) { fire('plainTtsState', { state: 'error' }); return; }
+    try { synth.cancel(); } catch (e) {}
+    pickVoice();
+    var u = new SpeechSynthesisUtterance(text);
+    u.lang = 'zh-CN';
+    if (T.voice) { try { u.voice = T.voice; } catch (e) {} }
+    u.rate = Math.max(0.5, Math.min(2, 1 + (+rate || 0) / 100)); u.pitch = 1; u.volume = 1;
+    plainSpeech.on = true;
+    u.onend = function () { if (plainSpeech.on) { plainSpeech.on = false; fire('plainTtsState', { state: 'done' }); } };
+    u.onerror = function () { if (plainSpeech.on) { plainSpeech.on = false; fire('plainTtsState', { state: 'error' }); } };
+    fire('plainTtsState', { state: 'speaking' });
+    try { synth.speak(u); } catch (e) { plainSpeech.on = false; fire('plainTtsState', { state: 'error' }); }
+  }
+
+  // ---------- 语音输入：浏览器支持 Web Speech Recognition 时可用（Chrome / Edge；iOS Safari 不支持） ----------
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  function startVoiceInput(prompt, target) {
+    if (!SR) {
+      fire('voiceResult', { ok: false, target: target || '', error: '当前浏览器不支持语音识别：请点输入框，用键盘上的麦克风听写，或直接打字' });
+      return;
+    }
+    try {
+      var rec = new SR();
+      rec.lang = 'zh-CN'; rec.interimResults = false; rec.maxAlternatives = 5;
+      var done = false;
+      rec.onresult = function (ev) {
+        var rs = [];
+        try { var res = ev.results[0]; for (var i = 0; i < res.length; i++) rs.push(res[i].transcript); } catch (e) {}
+        done = true;
+        fire('voiceResult', { ok: rs.length > 0, target: target || '', results: rs, error: rs.length ? '' : '没听清，请再说一次' });
+      };
+      rec.onerror = function (ev) {
+        if (done) return; done = true;
+        fire('voiceResult', { ok: false, target: target || '', cancelled: !!(ev && ev.error === 'aborted'), error: '语音识别失败，请用键盘听写或直接打字' });
+      };
+      rec.onend = function () { if (!done) { done = true; fire('voiceResult', { ok: false, target: target || '', cancelled: true }); } };
+      rec.start();
+    } catch (e) {
+      fire('voiceResult', { ok: false, target: target || '', error: '语音识别启动失败，请直接打字' });
+    }
+  }
+
+  // ---------- 经典摘录（原名“今日法语”；网页版：无本地定时推送，打开即见；设置项只读提示） ----------
+  var dailyWebState = '{"web":true,"enabled":false,"times":[420,720,1140],"notifOn":true,"exact":true,"count":0}';
+  var dailyApi = {
+    getDailyLaunch: function () { return ''; },
+    setDailyPush: function () { },
+    getDailyPush: function () { return dailyWebState; },
+    testDailyNotification: function () { toast('苹果版（网页版）不能定时推送通知；打开网页即可看到「经典摘录」', 2800); },
+    openAppNotificationSettings: function () { toast('网页版无需设置通知权限', 2000); },
+    pickTime: function (curMinutes, slot) {
+      var h = Math.floor((+curMinutes || 0) / 60), m = (+curMinutes || 0) % 60;
+      var def = ('0' + Math.min(23, Math.max(0, h))).slice(-2) + ':' + ('0' + Math.min(59, Math.max(0, m))).slice(-2);
+      var s = window.prompt('输入' + (slot === 0 ? '早' : slot === 1 ? '午' : '晚') + '的推送时间（24 小时制，时:分）', def);
+      if (!s) return;
+      var mm = /^(\d{1,2})[:：](\d{1,2})$/.exec(String(s).trim());
+      if (!mm) { toast('格式不对，请照 07:00 这样输入', 1800); return; }
+      var hh = +mm[1], mi = +mm[2];
+      if (hh > 23 || mi > 59) { toast('时间超出范围', 1600); return; }
+      fire('dailyTimePicked', { slot: slot, minutes: hh * 60 + mi });
+    }
+  };
 
   var Android = {
     versionCode: function () { return VER_CODE; },
@@ -240,6 +314,7 @@
     requestIgnoreBatteryOptimization: function () {},
     openTtsSettings: function () { toast('苹果版使用手机系统语音；可在「设置 › 辅助功能 › 朗读内容」里更换声音', 2800); },
     openUrl: function (u) { try { window.open(u, '_blank'); } catch (e) {} },
+    speakPlain: speakPlain, stopPlain: stopPlain, startVoiceInput: startVoiceInput,
     pickImage: function () { pickImageFile(function (d) { fire('bgImage', { data: d }); }); },
     pickDiaryImage: function () { pickImageFile(function (d) { fire('diaryImage', { data: d }); }); },
     saveDiaryImage: saveDiaryImage,
@@ -248,6 +323,7 @@
   var k;
   for (k in ttsApi) Android[k] = ttsApi[k];
   for (k in audioApi) Android[k] = audioApi[k];
+  for (k in dailyApi) Android[k] = dailyApi[k];
   window.Android = Android;
 
   // ---------- Service Worker（离线缓存） ----------

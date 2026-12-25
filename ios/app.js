@@ -36,7 +36,7 @@ var AUDIO_BOOKS = {
 var BG_DEFAULT = 'img_bg_default.jpg'; // 内置默认背景图（可在设置里更换或移除）
 var audio = { idx: 0, state: 'idle', active: false, title: '', baseSub: '', min: false };
 var DEFAULT_SETTINGS = { theme: 'green', fontSize: 20, lineHeight: 1.8, font: 'serif', brightness: 100,
-  turn: 'slide', bgImage: null, bgRemoved: false, bgCover: 65, ttsRate: 0, ttsVoice: 'system', autoNext: true, repeatOne: false, audioLoop: false, selColor: 'yellow', battAsked: false };
+  turn: 'slide', bgImage: null, bgRemoved: false, bgCover: 65, ttsRate: 0, ttsVoice: 'system', autoNext: true, repeatOne: false, audioLoop: false, selColor: 'yellow', battAsked: false, followSec: 0, foldDefault: 'closed', wakeOn: true, anOnline: false };
 var COLORS = ['yellow', 'green', 'blue', 'pink', 'purple'];
 var TAG_PRESET = ['重点', '疑惑', '心得', '可背诵', '修行', '知见'];
 var PAD = 20; // 与 CSS #pageArea 左右内边距一致
@@ -45,7 +45,7 @@ var S = null;          // settings
 var catalog = [];
 var bookCache = {};
 var cur = { book: null, bookId: '', chapter: 0, blocks: [], chapterTitles: [], total: 0, page: 0, pages: 1, pageW: 0, pageH: 0, anchor: 0, ready: false, animToken: 0 };
-var tts = { active: false, state: 'idle', mode: 'online', idx: 0, sentences: [], rate: 0, curRange: null, autoStarting: false, min: false };
+var tts = { active: false, state: 'idle', mode: 'online', idx: 0, sentences: [], rate: 0, curRange: null, autoStarting: false, min: false, sleepAt: 0, sleepTimer: 0, followWait: false, holdFollow: false };
 var sel = null;        // {start,end,text}
 var editor = null;     // 笔记编辑状态
 var noteFilter = 'all';
@@ -67,9 +67,12 @@ function vibrate(ms) { try { if (navigator.vibrate) navigator.vibrate(ms || 12);
 
 // ====================== 启动 ======================
 window.onload = function () {
+  tradInit();
   var raw = loadJSON('ax_settings', {}) || {};
   S = Object.assign({}, DEFAULT_SETTINGS, raw);
   if (S.ttsVoice !== 'yunyang' && S.ttsVoice !== 'system') S.ttsVoice = 'system';
+  if (S.foldDefault !== 'open') S.foldDefault = 'closed';
+  S.wakeOn = (S.wakeOn !== false); S.anOnline = !!S.anOnline;
   // 1.8.6 曾把默认语速误设为 -45%，老存档里可能留了该值；还原为 0%（之后手动调整仍会保存）
   if (raw.ttsRate === -45) S.ttsRate = 0;
   // 旧版本存档没有 bgRemoved 标记：没自定义过图片的用户也启用内置默认背景图（遮盖度同时用新默认值）
@@ -79,6 +82,7 @@ window.onload = function () {
     catalog = JSON.parse(Android.readAsset('catalog.json')) || [];
   } catch (e) { catalog = []; }
   renderShelf();
+  try { dailyInit(); } catch (e) {}
   var last = loadJSON('ax_last', null);
   if (last && last.bookId) {
     var pos = loadJSON('ax_pos_' + last.bookId, null);
@@ -86,6 +90,17 @@ window.onload = function () {
   }
   // 静默检查更新（24 小时内只查一次，有新版本才弹窗）
   setTimeout(function () { checkUpdate(false); }, 2500);
+  // 后台预热「问书」索引（首次查询就不用等）
+  setTimeout(function () { try { askEnsure(); } catch (e) {} }, 1500);
+  // 如意待命：用 App 时喊“如意”即可唤醒（已有麦克风权限才自动开始，不弹权限框）
+  setTimeout(function () {
+    try {
+      if (S.anOnline && window.Android && Android.anOnline) Android.anOnline(true);
+      syncWake();
+    } catch (e) {}
+  }, 1200);
+  // 待命看门狗：每 1.5 秒确认一次“该听时确实在听”，掉了就自动补上（不用等用户去开关面板）
+  setInterval(function () { try { wakeTick(); } catch (e) {} }, 1500);
 };
 
 // ====================== 主题与设置 ======================
@@ -119,6 +134,8 @@ function syncSettingsUI() {
     }).join('');
   }
   var fr = $('fontRow'); if (fr) [].forEach.call(fr.children, function (b) { b.classList.toggle('active', b.getAttribute('data-font') === S.font); });
+  var frd = $('foldRow'); if (frd) [].forEach.call(frd.children, function (b) { b.classList.toggle('active', b.getAttribute('data-fold') === (S.foldDefault === 'open' ? 'open' : 'closed')); });
+  try { syncAnUI(); } catch (e) {}
   var tr = $('turnRow'); if (tr) [].forEach.call(tr.children, function (b) { b.classList.toggle('active', b.getAttribute('data-turn') === S.turn); });
   var el;
   if ((el = $('fontSize'))) { el.value = S.fontSize; $('fontSizeVal').textContent = S.fontSize; }
@@ -134,8 +151,197 @@ function syncSettingsUI() {
   if ($('engineVal')) $('engineVal').textContent = (S.ttsVoice === 'yunyang') ? '云扬声（云扬原声 · 需联网）' : '手机系统语音（默认 · 离线可用）';
   if ((el = $('voiceYunyangBtn'))) el.classList.toggle('active', S.ttsVoice === 'yunyang');
   if ((el = $('voiceSystemBtn'))) el.classList.toggle('active', S.ttsVoice !== 'yunyang');
+  syncTtsExtras();
+  renderLangGrid();
 }
 function persist() { saveJSON('ax_settings', S); }
+
+// ====================== 语言（Language）：中文默认；外语语言包后续逐个上线 ======================
+// ready=false 表示语言包还没上线（翻译制作中）；上线后改成 true 并在 setLang 里接下载/切换
+var LANGS = [
+  { id: 'zh', name: '简体中文', ready: true },
+  { id: 'zh-hant', name: '繁體中文', ready: true },
+  { id: 'en', name: 'English', ready: false },
+  { id: 'vi', name: 'Tiếng Việt', ready: false },
+  { id: 'th', name: 'ไทย', ready: false },
+  { id: 'id', name: 'Bahasa Indonesia', ready: false },
+  { id: 'my', name: 'မြန်မာ', ready: false },
+  { id: 'es', name: 'Español', ready: false },
+  { id: 'pt', name: 'Português', ready: false },
+  { id: 'ja', name: '日本語', ready: false },
+  { id: 'ko', name: '한국어', ready: false },
+  { id: 'fr', name: 'Français', ready: false },
+  { id: 'de', name: 'Deutsch', ready: false },
+  { id: 'ru', name: 'Русский', ready: false },
+  { id: 'ar', name: 'العربية', ready: false }
+];
+function langById(id) { for (var i = 0; i < LANGS.length; i++) if (LANGS[i].id === id) return LANGS[i]; return null; }
+function langCur() { var id = loadJSON('ax_lang', 'zh'); if (id !== 'zh' && !(langById(id) && langById(id).ready)) id = 'zh'; return id; }
+function renderLangGrid() {
+  var g = $('langGrid'); if (!g) return;
+  var cur = langCur();
+  g.innerHTML = LANGS.map(function (l) {
+    var on = l.id === cur, soon = !l.ready;
+    return '<button class="lang-chip' + (on ? ' active' : '') + '" data-lang="' + l.id + '" onclick="App.setLang(\'' + l.id + '\')">' +
+      '<span class="lang-name">' + l.name + '</span>' + (soon ? '<span class="lang-soon">准备中</span>' : '') + '</button>';
+  }).join('');
+  var cv = $('langCurVal'); if (cv) { var c0 = langById(cur); cv.textContent = c0 ? c0.name : '简体中文'; }
+}
+function setLang(id) {
+  var l = langById(id); if (!l) return;
+  var cur = langCur();
+  if (id === cur) { toast('当前已是' + l.name, 1600); return; }
+  if (!l.ready) { toast(l.name + ' 语言包正在翻译制作中，做好后这里就能一键切换；当前仍是简体中文', 2800); return; }
+  saveJSON('ax_lang', id);
+  // 简体 / 标准繁体：当场切换、不用重启 —— 界面、书架、正文、目录、关于页全部换成所选文字；当前读到哪一页、打开的面板都不动
+  try { applyLangSwitch(); } catch (e) {}
+  try { renderLangGrid(); } catch (e) {}
+  try { syncSettingsUI(); } catch (e) {}
+  toast('已切换为 ' + l.name, 1800);
+}
+
+// ====================== 繁體中文（標準繁體：只轉字形、語彙不改） ======================
+// trad_map.js（构建时由 OpenCC 词典按本书语料裁剪生成）：AX_S2T_P 词级简→繁、AX_S2T_C 字级简→繁、AX_T2S_C 字级繁→简。
+// 显示：DOM 文字与 placeholder/title 等属性经 MutationObserver 自动转繁体（字长不变，选区/高亮偏移不受影响）；
+// 输入：搜索、问书、语音指令、按句选段先把繁体输入转回简体再对简体原文做匹配；复制出去的文字在繁体模式下转成繁体。
+var TRAD = false, TRAD_MODES = null;
+function tradMode() { return langCur() === 'zh-hant'; }
+function tradModesInit() {
+  if (TRAD_MODES) return;
+  TRAD_MODES = { ph: {}, first: {}, ch: {}, t2s: {}, max: 0 };
+  (function () {
+    var addPh = function (str) {
+      if (!str) return;
+      var parts = String(str).split('|');
+      for (var k = 0; k < parts.length; k++) {
+        var p = parts[k].split('>'); if (p.length !== 2 || !p[0]) continue;
+        var f = p[0].charAt(0); (TRAD_MODES.first[f] = TRAD_MODES.first[f] || []).push(p);
+        if (p[0].length > TRAD_MODES.max) TRAD_MODES.max = p[0].length;
+      }
+    };
+    var addMap = function (str, map) {
+      if (!str) return;
+      var parts = String(str).split('|');
+      for (var k = 0; k < parts.length; k++) { var p = parts[k].split('>'); if (p.length === 2 && p[0]) map[p[0]] = p[1]; }
+    };
+    addPh(window.AX_S2T_P || '');
+    addMap(window.AX_S2T_C || '', TRAD_MODES.ch);
+    addMap(window.AX_T2S_C || '', TRAD_MODES.t2s);
+    Object.keys(TRAD_MODES.first).forEach(function (k) { TRAD_MODES.first[k].sort(function (a, b) { return b[0].length - a[0].length; }); });
+  })();
+}
+function tradInit() {
+  TRAD = tradMode();
+  tradModesInit();
+  if (!TRAD) { try { document.documentElement.setAttribute('lang', 'zh-CN'); } catch (e) {} return; }
+  document.documentElement.setAttribute('lang', 'zh-Hant');
+  tradObserve();
+  tradEl(document.body);
+}
+function s2tText(s) {
+  s = String(s == null ? '' : s);
+  if (!TRAD || !TRAD_MODES || !s) return s;
+  var out = '', i = 0, n = s.length, first = TRAD_MODES.first, ch = TRAD_MODES.ch;
+  while (i < n) {
+    var cands = first[s.charAt(i)], hit = null;
+    if (cands) {
+      for (var k = 0; k < cands.length; k++) {
+        var src = cands[k][0];
+        if (i + src.length <= n && s.substr(i, src.length) === src) { hit = cands[k]; break; }
+      }
+    }
+    if (hit) { out += hit[1]; i += hit[0].length; }
+    else { var c = s.charAt(i), t = ch[c]; out += (t !== undefined ? t : c); i++; }
+  }
+  return out;
+}
+function t2sText(s) {
+  s = String(s == null ? '' : s);
+  if (!TRAD_MODES || !s) return s;
+  var map = TRAD_MODES.t2s, out = '';
+  for (var i = 0; i < s.length; i++) { var c = s.charAt(i), t = map[c]; out += (t !== undefined ? t : c); }
+  return out;
+}
+function toSimp(s) { return TRAD ? t2sText(s) : String(s == null ? '' : s); }
+var TRAD_ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
+function tradEl(el) {
+  // 简体 → 繁体：转换每个文本节点 / 属性，并把原来的简体记在节点上（__axS / __axA），切回简体时原样还原
+  if (!TRAD || !el) return;
+  if (el.nodeType === 3) {
+    var v = el.nodeValue;
+    if (v && /[\u4e00-\u9fff]/.test(v)) {
+      if (el.__axT === v) return;              // 已经是转换后的文字，别重复转
+      var c = s2tText(v);
+      if (c !== v) { el.__axS = v; el.__axT = c; el.nodeValue = c; }
+    }
+    return;
+  }
+  if (el.nodeType !== 1) return;
+  var tag = el.tagName;
+  if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEXTAREA') return;
+  for (var a = 0; a < TRAD_ATTRS.length; a++) {
+    var at = TRAD_ATTRS[a], av = el.getAttribute ? el.getAttribute(at) : null;
+    if (av && /[\u4e00-\u9fff]/.test(av)) {
+      var cv = s2tText(av);
+      if (cv !== av) { var st = el.__axA || (el.__axA = {}); st[at] = av; el.setAttribute(at, cv); }
+    }
+  }
+  for (var ch = el.firstChild; ch; ch = ch.nextSibling) tradEl(ch);
+}
+function restoreSimpEl(el) {
+  // 繁体 → 简体：还原当时记下的简体原文（不用字表反推，像“著名/头发”这些词不会被转错）
+  if (!el) return;
+  if (el.nodeType === 3) {
+    if (el.__axS != null) { try { el.nodeValue = el.__axS; } catch (e) {} el.__axS = null; el.__axT = null; }
+    return;
+  }
+  if (el.nodeType !== 1) return;
+  var tag = el.tagName;
+  if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEXTAREA') return;
+  var o = el.__axA;
+  if (o) { for (var k in o) { if (o.hasOwnProperty(k)) { try { el.setAttribute(k, o[k]); } catch (e) {} } } el.__axA = null; }
+  for (var ch = el.firstChild; ch; ch = ch.nextSibling) restoreSimpEl(ch);
+}
+function tradObserve() {
+  if (!TRAD || !window.MutationObserver || window.__tradObs) return;
+  try {
+    var obs = new MutationObserver(function (muts) {
+      for (var i = 0; i < muts.length; i++) {
+        var m = muts[i];
+        if (m.type === 'characterData') tradEl(m.target);
+        else if (m.type === 'childList') { for (var j = 0; j < m.addedNodes.length; j++) tradEl(m.addedNodes[j]); }
+        else if (m.type === 'attributes' && m.target && m.target.nodeType === 1) {
+          var av = m.target.getAttribute(m.attributeName);
+          if (av && /[\u4e00-\u9fff]/.test(av)) { var cv = s2tText(av); if (cv !== av) { var st = m.target.__axA || (m.target.__axA = {}); st[m.attributeName] = av; m.target.setAttribute(m.attributeName, cv); } }
+        }
+      }
+    });
+    obs.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: TRAD_ATTRS });
+    window.__tradObs = obs;
+  } catch (e) {}
+}
+function applyLangSwitch() {
+  // 切换语言不用重启：繁体 → 把当前已显示的所有文字转成繁体；简体 → 把记下的简体原文还原。
+  var want = tradMode();
+  if (want === !!TRAD) return;
+  if (want) {
+    TRAD = true; tradModesInit();
+    try { document.documentElement.setAttribute('lang', 'zh-Hant'); } catch (e) {}
+    tradObserve();
+    tradEl(document.body);
+  } else {
+    if (window.__tradObs) { try { window.__tradObs.disconnect(); } catch (e) {} window.__tradObs = null; }
+    TRAD = false;
+    try { document.documentElement.setAttribute('lang', 'zh-CN'); } catch (e) {}
+    restoreSimpEl(document.body);
+  }
+}
+function copyOut(text) {
+  // 复制到剪贴板：繁体模式下转成繁体再复制
+  var t = TRAD ? s2tText(String(text == null ? '' : text)) : String(text == null ? '' : text);
+  try { if (window.Android && Android.copyText) Android.copyText(t); } catch (e) {}
+  return t;
+}
 
 // ====================== 书架 ======================
 function bookProgress(id) {
@@ -176,6 +382,7 @@ function renderShelf() {
       $('ccSub').textContent = (pos.chapterTitle || '') + ' · 第 ' + ((pos.page || 0) + 1) + ' 页 / 共 ' + (pos.pages || 1) + ' 页';
     }
   } else if (card) card.classList.add('hidden');
+  try { renderDailyCard(); } catch (e) {}
 }
 function shortTitle(t) {
   t = String(t).replace(/^安祥禅·/, '').replace(/^耕云/, '');
@@ -194,7 +401,9 @@ function getBook(id) {
     c._blocks = [];
     var acc = 0;
     (c.blocks || []).forEach(function (bl) {
+      var g = bl.g;
       bl = { t: bl.t, x: bl.x, s: acc, e: acc + bl.x.length };
+      if (g) bl.g = g;
       acc += bl.x.length;
       c._blocks.push(bl);
     });
@@ -204,48 +413,148 @@ function getBook(id) {
   bookCache[id] = b;
   return b;
 }
+// ====================== 可折叠内容（如《杂阿含经》白话译文） ======================
+// 约定：块带 g（折叠组 id，如 't'）表示属于该折叠组；t='fold' 的块是章内的「展开/收起」按钮（x 为空，只占位不参与文字）。
+// 折叠时组内块不渲染、也不进 cur.blocks —— 朗读、选段、分页、进度都只作用于看得见的正文（默认只读原文）；
+// 折叠组固定放在章末，这样可见块拼起来的字符偏移与整章偏移完全一致（语音选段、笔记定位不用换算）。
+function foldState(c) {
+  if (!c._foldOpen) {
+    c._foldOpen = {};
+    (c.folds || []).forEach(function (f) { c._foldOpen[f.id] = (S.foldDefault === 'open'); });
+  }
+  return c._foldOpen;
+}
+function visibleBlocksFor(c) {
+  if (!c.folds || !c.folds.length) return c._blocks;
+  var st = foldState(c);
+  return c._blocks.filter(function (bl) { return bl.t === 'fold' || !bl.g || st[bl.g]; });   // 按钮块（t='fold'）始终显示
+}
+function foldGroupAtOffset(c, off) {
+  if (!c.folds || !c.folds.length) return null;
+  var bs = c._blocks || [];
+  for (var i = 0; i < bs.length; i++) { if (bs[i].g && off >= bs[i].s && off < bs[i].e) return bs[i].g; }
+  return null;
+}
+function chapterHtml(c) {
+  var h = '<h1 class="ch-title">' + esc(c.title) + '</h1>';
+  if (c.sub) h += '<div class="ch-sub">' + esc(c.sub) + '</div>';
+  var _vd = (c.vol && c.vol !== c.title) ? c.vol : '';
+  if (_vd && c.blocks.some && !c.sub) h += '<div class="ch-vol">' + esc(_vd) + '</div>';
+  if (c.meta) h += '<div class="ch-meta">' + esc(c.meta) + '</div>';
+  var _ac = AUDIO_BOOKS[cur.bookId];
+  if (_ac && _ac.card && cur.chapter === 0) {
+    h += '<div class="audio-card"><div class="ac-t">' + _ac.card.t + '</div>' +
+      '<div class="ac-s">' + _ac.card.s + '</div>' +
+      '<button class="ac-btn" onclick="App.audioPlay(0)">' + _ac.card.btn + '</button></div>';
+  }
+  var fm = {}; (c.folds || []).forEach(function (f) { fm[f.id] = f; });
+  var st = foldState(c);
+  var openG = null;
+  cur.blocks.forEach(function (bl, i) {
+    if (bl.t === 'fold') {
+      var on = !!st[bl.g];
+      var f = fm[bl.g] || { name: '白话译文' };
+      h += '<div class="fold-bar' + (on ? ' open' : '') + '" data-i="' + i + '"><button type="button" class="fold-btn" data-g="' + esc(bl.g) + '" onclick="App.toggleFold(\'' + esc(bl.g) + '\')"><span class="fold-arrow">▾</span><span class="fold-txt">' + (on ? '收起' : '展开') + esc(f.name) + '</span></button></div>';
+      return;
+    }
+    if (bl.g) {
+      if (openG !== bl.g) { if (openG) h += '</div>'; h += '<div class="fold-body" data-g="' + esc(bl.g) + '">'; openG = bl.g; }
+    } else if (openG) { h += '</div>'; openG = null; }
+    var cls = bl.t === 'h2' ? 'bh2' : bl.t === 'h3' ? 'bh3' : bl.t === 'v' ? 'bv' : bl.t === 'abs' ? 'babs' : bl.t === 'note' ? 'bnote' : 'bp';
+    if (bl.g) cls += ' bfold';
+    h += '<div class="' + cls + '" data-i="' + i + '">' + esc(bl.x) + '</div>';
+  });
+  if (openG) h += '</div>';
+  return h;
+}
+function rerenderChapterAfterFold(off) {
+  // 折叠状态变化后重绘当前章：把页面停在偏移 off 所在的位置
+  var c = cur.book.chapters[cur.chapter];
+  cur.blocks = visibleBlocksFor(c);
+  $('content').innerHTML = chapterHtml(c);
+  clearOverlay(); tts.curRange = null;
+  renderMarks();
+  layout();
+  setPage(clamp(pageOfOffset(off), 0, cur.pages - 1), false, 0);
+}
+function setFoldDefault(v) {
+  v = (v === 'open') ? 'open' : 'closed';
+  if (S.foldDefault === v) { syncSettingsUI(); return; }
+  S.foldDefault = v; persist(); syncSettingsUI();
+  // 清掉各书章节的折叠状态，让新默认对之后打开的每章生效
+  Object.keys(bookCache).forEach(function (id) {
+    ((bookCache[id] || {}).chapters || []).forEach(function (c) { c._foldOpen = null; });
+  });
+  if (!cur.book || !cur.ready) return;
+  var c = cur.book.chapters[cur.chapter];
+  if (!c || !c.folds || !c.folds.length) return;
+  if (tts.active) stopTts();
+  clearSelectionOnly();
+  rerenderChapterAfterFold(cur.anchor);
+  toast(v === 'open' ? '白话译文：默认展开（每经仍可点按钮收起）' : '白话译文：默认折叠（先读原文，点按钮再展开）', 2000);
+}
+function toggleFold(g) {
+  if (!cur.book || !cur.ready) return;
+  var c = cur.book.chapters[cur.chapter];
+  if (!c || !c.folds || !c.folds.length) return;
+  var st = foldState(c);
+  if (!(g in st)) return;
+  var foldBlk = null;
+  for (var i = 0; i < cur.blocks.length; i++) { if (cur.blocks[i].t === 'fold' && cur.blocks[i].g === g) { foldBlk = cur.blocks[i]; break; } }
+  if (!foldBlk) return;
+  if (tts.active) stopTts();
+  clearSelectionOnly();
+  st[g] = !st[g];
+  cur.blocks = visibleBlocksFor(c);
+  $('content').innerHTML = chapterHtml(c);
+  clearOverlay(); tts.curRange = null;
+  renderMarks();
+  layout();
+  // 停在折叠按钮所在的那一页：展开后按钮下方就是译文开头；收起后仍停在按钮处，方便再点开
+  var idx = cur.blocks.indexOf(foldBlk);
+  var p = idx >= 0 ? blockPageIdx(idx) : 0;
+  setPage(clamp(p, 0, cur.pages - 1), false, 0);
+  vibrate(6);
+}
 function openBook(id, resume, posOverride) {
   var b; try { b = getBook(id); } catch (e) { toast('书籍数据加载失败'); return; }
+  var pos = posOverride || loadJSON('ax_pos_' + id, null);
+  var ch = 0, off = 0, page = 0;
+  if (resume && pos) { ch = clamp(pos.chapter || 0, 0, b.chapters.length - 1); off = pos.offset || 0; page = pos.page || 0; }
+  // 换了书或换了篇：之前记住的选段起点作废，避免同名句子串到别的篇
+  if (cur.bookId !== id || cur.chapter !== ch) { if (resetVoiceSelState()) toast('已换到另一篇，之前记住的起点已取消（选段只在当前这一篇内）', 2800); }
   cur.book = b; cur.bookId = id; cur.ready = false;
   audio.min = false;
   if (!AUDIO_BOOKS[id] && (audio.active || audio.state === 'playing' || audio.state === 'paused' || audio.state === 'loading')) audioStop();
   $('shelf').classList.add('hidden'); $('reader').classList.remove('hidden');
   $('tbBook').textContent = b.title;
-  var pos = posOverride || loadJSON('ax_pos_' + id, null);
-  var ch = 0, off = 0, page = 0;
-  if (resume && pos) { ch = clamp(pos.chapter || 0, 0, b.chapters.length - 1); off = pos.offset || 0; page = pos.page || 0; }
   loadChapter(ch, { offset: off, page: page, restore: true, animate: false });
   applySettings();
   saveLast();
+  syncVoiceFab();
 }
 function loadChapter(idx, opt) {
   opt = opt || {};
   var b = cur.book; if (!b) return;
   idx = clamp(idx, 0, b.chapters.length - 1);
+  // 换篇（翻到上一篇/下一篇、语音续读、目录跳转等）：选段只认当前这一篇，之前记住的起点作废
+  if (cur.ready && idx !== cur.chapter) { if (resetVoiceSelState()) toast('已换到另一篇，之前记住的起点已取消（选段只在当前这一篇内）', 2800); }
   cur.chapter = idx;
   var c = b.chapters[idx];
-  cur.blocks = c._blocks;
+  try { agent.lastTarget = { bookId: cur.bookId, ch: idx, title: c.title }; } catch (e) {}
+  var st = foldState(c);
+  // 定位偏移落在折叠区里（搜索命中译文 / 笔记在译文里 / 续读上次位置）→ 自动展开该组
+  if (typeof opt.offset === 'number') { var _fg = foldGroupAtOffset(c, opt.offset); if (_fg) st[_fg] = true; }
+  if (opt.folds) Object.keys(opt.folds).forEach(function (k) { if (k in st) st[k] = !!opt.folds[k]; });
+  cur.blocks = visibleBlocksFor(c);
   cur.chapterTitle = c.title;
   // 卷/编名与章名相同时（如 附录）不重复显示；超长的卷编名（如 卷一 · 心要 · 第三编　前行 · 打地基的方便法）不挤进顶栏，让顶栏优先显示章名，完整卷编名在正文标题下展示
   var _vd = (c.vol && c.vol !== c.title) ? c.vol : '';
   var _tv = (_vd && _vd.length <= 12) ? _vd + ' · ' : '';
   $('tbChapter').textContent = _tv + c.title + (c.sub ? ' · ' + c.sub : '');
   // 渲染
-  var h = '<h1 class="ch-title">' + esc(c.title) + '</h1>';
-  if (c.sub) h += '<div class="ch-sub">' + esc(c.sub) + '</div>';
-  if (_vd && c.blocks.some && !c.sub) h += '<div class="ch-vol">' + esc(_vd) + '</div>';
-  var _ac = AUDIO_BOOKS[cur.bookId];
-  if (_ac && _ac.card && idx === 0) {
-    h += '<div class="audio-card"><div class="ac-t">' + _ac.card.t + '</div>' +
-      '<div class="ac-s">' + _ac.card.s + '</div>' +
-      '<button class="ac-btn" onclick="App.audioPlay(0)">' + _ac.card.btn + '</button></div>';
-  }
-  c._blocks.forEach(function (bl, i) {
-    var cls = bl.t === 'h2' ? 'bh2' : bl.t === 'h3' ? 'bh3' : bl.t === 'v' ? 'bv' : 'bp';
-    h += '<div class="' + cls + '" data-i="' + i + '">' + esc(bl.x) + '</div>';
-  });
   var content = $('content');
-  content.innerHTML = h;
+  content.innerHTML = chapterHtml(c);
   // 清空朗读高亮 / 选区
   clearOverlay(); tts.curRange = null; clearSelectionOnly();
   cur.ready = true;
@@ -419,6 +728,28 @@ function updateAnchorFromPage() {
   }
   cur.anchor = bs[bs.length - 1].s;
 }
+function ttsSeekToPage(p) {
+  // 朗读中把阅读进度条拖到某一页：停在那一页，并从这一页最上面那句接着读（发 ttsSeek 给朗读服务）
+  if (!tts.active || !cur.ready) return;
+  p = clamp(+p, 0, cur.pages - 1);
+  tts.holdFollow = true;
+  setPage(p, false, 0);
+  var off = 0, i;
+  try { off = (p <= 0) ? 0 : (S.turn === 'scroll' ? pageEndOffset(p - 1) : pageEndOffsetAt(p - 1)); } catch (e) { off = cur.anchor || 0; }
+  var sents = tts.sentences || [], idx = -1;
+  for (i = 0; i < sents.length; i++) { if (sents[i].e > off + 1) { idx = i; break; } }
+  if (idx < 0 && sents.length) idx = sents.length - 1;
+  if (idx >= 0) {
+    tts.idx = idx;
+    var sr = sents[idx]; if (sr) { tts.curRange = { start: sr.s, end: sr.e }; }
+    try { if (window.Android && Android.ttsSeek) Android.ttsSeek(idx); } catch (e) {}
+    if (sr) { try { drawOverlay(); } catch (e) {} }
+    toast('从这一页接着读', 1200);
+  }
+  setTimeout(function () { tts.holdFollow = false; }, 700);
+}
+function onSliderChange(v) { if (tts.active && cur.ready) ttsSeekToPage(+v); }
+
 function updatePageUI() {
   var pi = $('pageInfo');
   var overall = overallPct();
@@ -466,7 +797,7 @@ function savePositionDebounced() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(savePosition, 600);
 }
-function onAppPause() { try { if (cur.book && cur.ready) savePosition(); } catch (e) {} }
+function onAppPause() { appFg = false; if (tts.active) asst.readGuard = true; try { syncWakeGuard(); } catch (e) {} try { if (cur.book && cur.ready) savePosition(); } catch (e) {} try { syncWake(); } catch (e) {} }
 
 // ====================== 目录 ======================
 function openToc() {
@@ -540,7 +871,14 @@ function setTurn(t) {
 function setBgCover(v) { S.bgCover = +v; persist(); $('bgCoverVal').textContent = S.bgCover + '%'; applySettings(); }
 function removeBgImage() { S.bgImage = null; S.bgRemoved = true; persist(); applySettings(); toast('已恢复纯色背景'); }
 function fmtRate(v) { v = +v || 0; return (v > 0 ? '+' : '') + v + '%'; }
-function setDefaultRate(v) { S.ttsRate = +v; persist(); syncSettingsUI(); if (tts.active) try { Android.ttsSetRate(S.ttsRate); } catch (e) {} }
+function setDefaultRate(v) {
+  // 先改语速并通知朗读服务（正在朗读时立即按新语速重读当前句），再刷新界面；界面刷新出错也不影响调语速
+  v = clamp(+v || 0, -60, 60);
+  var changed = (v !== (+S.ttsRate || 0));
+  S.ttsRate = v; persist();
+  if (tts.active && changed) { try { if (window.Android && Android.ttsSetRate) Android.ttsSetRate(v); } catch (e) {} }
+  try { syncSettingsUI(); } catch (e) {}
+}
 function openTtsSettings() {
   try { if (window.Android && Android.openTtsSettings) Android.openTtsSettings(); else toast('当前环境不支持', 1400); } catch (e) { toast('无法打开系统语音设置', 1600); }
 }
@@ -577,6 +915,7 @@ function renderMarks() {
   var list = getNotes(cur.bookId).filter(function (n) { return n.chapter === cur.chapter; });
   var content = $('content');
   cur.blocks.forEach(function (bl, i) {
+    if (bl.t === 'fold') return;   // 折叠按钮块不是正文文字，别被 textContent 冲掉
     var el = contentEl(i); if (!el) return;
     if (!list.length) { el.textContent = bl.x; return; }
     var bs = bl.s, be = bl.e, len = bl.x.length;
@@ -795,14 +1134,14 @@ function selHandleRect(off) {
   }
   return null;
 }
-function hideSelHandle() { var hd = $('selHandle'); if (hd) hd.style.display = 'none'; }
+function hideSelHandle() { var hd = $('selHandle'); if (hd) hd.style.display = 'none'; var hs = $('selHandleStart'); if (hs) hs.style.display = 'none'; }
 function drawCustomSel() {
   var layer = $('selLayer'); if (!layer) return;
-  layer.innerHTML = '';
-  var hd = $('selHandle');
-  if (!sel || !sel.custom || !cur.ready) { if (hd) hd.style.display = 'none'; return; }
+  var hd = $('selHandle'), hs = $('selHandleStart');
+  if (!sel || !sel.custom || !cur.ready) { layer.innerHTML = ''; if (hd) hd.style.display = 'none'; if (hs) hs.style.display = 'none'; return; }
   var r = makeRange(sel.start, sel.end);
-  if (!r) { if (hd) hd.style.display = 'none'; return; }
+  if (!r) { if (hd) hd.style.display = 'none'; if (hs) hs.style.display = 'none'; return; } // 一时量不出来：保留上次高亮，不清空
+  layer.innerHTML = '';
   var area = $('pageArea').getBoundingClientRect(), clip = $('pageClip').getBoundingClientRect();
   var L = S.turn === 'scroll' ? area.left : Math.max(area.left, clip.left);
   var R = S.turn === 'scroll' ? area.right : Math.min(area.right, clip.right);
@@ -818,16 +1157,25 @@ function drawCustomSel() {
     d.style.width = (rr - l) + 'px'; d.style.height = (bb - t) + 'px';
     layer.appendChild(d);
   }
-  // 手柄使用常驻节点 #selHandle（挂在 #reader 下，不被 pageArea 裁剪）：不再每次重画时重建 DOM，
-  // 拖动中的 pointer capture 不会被打断（修复「拖到一半卡死拉不动」）
+  // 手柄使用常驻节点 #selHandle（末端）/ #selHandleStart（起点），都挂在 #reader 下、不被裁剪：
+  // 每次重画只改位置不重建 DOM，拖动中的 pointer capture 不会被打断
+  var rb = $('reader').getBoundingClientRect();
   var er = selHandleRect(sel.end - 1);
   if (hd) {
     if (er) {
-      var rb = $('reader').getBoundingClientRect();
       hd.style.display = 'block';
       hd.style.left = (er.right - rb.left - 4) + 'px';
       hd.style.top = (er.bottom - rb.top - 10) + 'px';
     } else hd.style.display = 'none';
+  }
+  // 起点手柄（前光标）：可往上/往下拖动微调从哪个字开始；只在本页可见时显示
+  if (hs) {
+    var sr = rectAtCharOff(sel.start);
+    if (sr) {
+      hs.style.display = 'block';
+      hs.style.left = (sr.left - rb.left + 2) + 'px';
+      hs.style.top = (sr.bottom - rb.top - 10) + 'px';
+    } else hs.style.display = 'none';
   }
   positionSelToolbarPinned();
   // 已经选到本页最后一个字时，「下一页 ▸」按钮闪动提示：点它翻到下一页接着选
@@ -839,6 +1187,608 @@ function drawCustomSel() {
     else atEnd = (cur.page + 1 >= cur.pages) ? (sel.end >= lastE) : (sel.end >= Math.min(lastE, pageEndOffsetAt(cur.page)));
     eb.classList.toggle('pulse', atEnd);
   }
+  syncVoiceFab();
+}
+// ====================== 语音选段：说「从…到…」自动选中并复制 ======================
+var voiceSel = { from: '', to: '', armed: false, fromPos: null };   // fromPos: 说/填起点时记下的位置（字符偏移），翻页后按它算，不会因同句重复跑偏
+var VSEL_PUNCT = /[\s\u3000，。！？、；：""''「」『』（）()《》〈〉【】·.,!?;:~…—\-]/g;
+function normPhrase(s) { return toSimp(String(s || '')).replace(VSEL_PUNCT, ''); }
+function chapterTextAll() { var s = ''; cur.blocks.forEach(function (b) { s += b.x; }); return s; }
+function normInfo(txt) {
+  var norm = '', idx = [], re = /[\s\u3000，。！？、；：""''「」『』（）()《》〈〉【】·.,!?;:~…—\-]/;
+  for (var i = 0; i < txt.length; i++) {
+    var c = txt.charAt(i);
+    if (re.test(c)) continue;
+    norm += c; idx.push(i);
+  }
+  return { norm: norm, idx: idx };
+}
+function lcsLen(a, b) {
+  var m = a.length, n = b.length;
+  if (!m || !n) return 0;
+  var prev = new Array(n + 1), cur = new Array(n + 1), i, j;
+  for (j = 0; j <= n; j++) prev[j] = 0;
+  for (i = 1; i <= m; i++) {
+    cur[0] = 0;
+    for (j = 1; j <= n; j++) {
+      cur[j] = (a.charAt(i - 1) === b.charAt(j - 1)) ? prev[j - 1] + 1 : Math.max(prev[j], cur[j - 1]);
+    }
+    var tmp = prev; prev = cur; cur = tmp;
+  }
+  return prev[n];
+}
+var VSEL_SENT_END = '。！？!?…；;';
+var VSEL_SENT_CLOSE = '”’」』）)》〉】"\')';
+function vselBlockAt(off) {
+  var bs = cur.blocks || [];
+  for (var b = 0; b < bs.length; b++) if (off >= bs[b].s && off < bs[b].e) return bs[b];
+  return null;
+}
+function vselSnapStart(s) {
+  // 开头 1–2 字被语音听错/漏掉时：若离句首很近（≤4 字），回到句首（块首或句末标点后）
+  var b = vselBlockAt(s); if (!b) return s;
+  var txt = b.x, off = s - b.s, min = Math.max(0, off - 4);
+  for (var k = off - 1; k >= min; k--) {
+    var ch = txt.charAt(k);
+    if (VSEL_SENT_END.indexOf(ch) >= 0) return b.s + k + 1;
+    if (VSEL_SENT_CLOSE.indexOf(ch) >= 0 && k > 0 && VSEL_SENT_END.indexOf(txt.charAt(k - 1)) >= 0) return b.s + k + 1;
+  }
+  if (off <= 4) return b.s;
+  return s;
+}
+function vselExtendEnd(e) {
+  // 结尾补齐到本句句末（含标点）：向后最多看 4 个字；遇到逗号/顿号/冒号则视为本来就在句中，不多补
+  var b = vselBlockAt(e - 1); if (!b) return e;
+  var txt = b.x, off = e - b.s, max = Math.min(txt.length, off + 4);
+  for (var k = off; k < max; k++) {
+    var ch = txt.charAt(k);
+    if (VSEL_SENT_END.indexOf(ch) >= 0) {
+      var j = k + 1;
+      while (j < txt.length && (VSEL_SENT_CLOSE.indexOf(txt.charAt(j)) >= 0 || VSEL_SENT_END.indexOf(txt.charAt(j)) >= 0)) j++;
+      return b.s + j;
+    }
+    if ('，、,：:'.indexOf(ch) >= 0) return e;
+  }
+  return e;
+}
+function vselLcsAlign(P, W) {
+  var pl = P.length, wl = W.length;
+  if (!pl || !wl) return [];
+  var dp = [], i, j;
+  for (i = 0; i <= pl; i++) { dp.push([]); for (j = 0; j <= wl; j++) dp[i].push(0); }
+  for (i = 1; i <= pl; i++) {
+    for (j = 1; j <= wl; j++) {
+      dp[i][j] = (P.charAt(i - 1) === W.charAt(j - 1)) ? dp[i - 1][j - 1] + 1 : Math.max(dp[i - 1][j], dp[i][j - 1]);
+    }
+  }
+  var pairs = [];
+  i = pl; j = wl;
+  while (i > 0 && j > 0) {
+    if (P.charAt(i - 1) === W.charAt(j - 1)) { pairs.push([i - 1, j - 1]); i--; j--; }
+    else if (dp[i - 1][j] >= dp[i][j - 1]) i--; else j--;
+  }
+  pairs.reverse();
+  return pairs;
+}
+// ===== 读音（同音字）匹配：语音听成“安详之美”也能对上书里的“安祥之美” =====
+function vselPinyinMap() {
+  if (window.__axPyMap) return window.__axPyMap;
+  var raw = '';
+  try { raw = (typeof AX_PINYIN_STR !== 'undefined') ? AX_PINYIN_STR : (window.AX_PINYIN_STR || ''); } catch (e) { raw = window.AX_PINYIN_STR || ''; }
+  var m = {}, re = /([\u4e00-\u9fff])([a-z\/]+)/g, x;
+  while ((x = re.exec(raw))) m[x[1]] = x[2].split('/');
+  window.__axPyMap = m; return m;
+}
+function vselProns(info) {
+  if (info._prons) return info._prons;
+  var map = vselPinyinMap(), norm = info.norm, pr = new Array(norm.length), i;
+  for (i = 0; i < norm.length; i++) pr[i] = map[norm.charAt(i)] || null;
+  info._prons = pr;
+  return pr;
+}
+function vselPyBySyl(info) {
+  if (info._bySyl) return info._bySyl;
+  var pr = vselProns(info), by = {}, i, k;
+  for (i = 0; i < pr.length; i++) {
+    if (!pr[i]) continue;
+    for (k = 0; k < pr[i].length; k++) {
+      var s = pr[i][k];
+      if (!by[s]) by[s] = [];
+      if (by[s][by[s].length - 1] !== i) by[s].push(i);
+    }
+  }
+  info._bySyl = by;
+  return by;
+}
+function vselSylHit(rd, syl) {
+  if (!rd || !rd.length) return false;
+  for (var i = 0; i < rd.length; i++) if (rd[i] === syl) return true;
+  return false;
+}
+function vselSylOverlap(a, b) {
+  if (!a || !b) return false;
+  for (var i = 0; i < a.length; i++) if (b.indexOf(a[i]) >= 0) return true;
+  return false;
+}
+function vselPyFind(info, P, startI) {
+  var map = vselPinyinMap(), pr = vselProns(info), n = P.length, i, k, j;
+  if (!n || !pr.length) return null;
+  var pRead = [];
+  for (i = 0; i < n; i++) { var rd = map[P.charAt(i)]; if (!rd) return null; pRead.push(rd); }
+  var by = vselPyBySyl(info), starts = [];
+  for (k = 0; k < pRead[0].length; k++) {
+    var arr = by[pRead[0][k]] || [];
+    for (j = 0; j < arr.length; j++) if (arr[j] >= startI) starts.push(arr[j]);
+  }
+  starts.sort(function (x, y) { return x - y; });
+  for (var si = 0; si < starts.length; si++) {
+    var s = starts[si];
+    if (s + n > pr.length) continue;
+    var ok = true;
+    for (i = 0; i < n; i++) {
+      if (i === 0) { if (!vselSylOverlap(pr[s], pRead[0])) { ok = false; break; } }
+      else if (!vselSylHit(pr[s + i], pRead[i][0]) && !vselSylOverlap(pr[s + i], pRead[i])) { ok = false; break; }
+    }
+    if (ok) return { s: info.idx[s], e: info.idx[s + n - 1] + 1, ns: s, ne: s + n, score: 0.95, fuzzy: false, pinyin: true, leadMiss: false, tailMiss: false };
+  }
+  return null;
+}
+function fuzzyFind(info, phrase, fromNorm) {
+  var norm = info.norm, idx = info.idx, P = normPhrase(phrase);
+  if (!P || !norm.length) return null;
+  var startI = Math.max(0, fromNorm || 0);
+  var posExact = norm.indexOf(P, startI);
+  if (posExact >= 0) return { s: idx[posExact], e: idx[posExact + P.length - 1] + 1, ns: posExact, ne: posExact + P.length, score: 1, fuzzy: false, leadMiss: false, tailMiss: false };
+  // 同音字不匹配（如“安详之美”↔“安祥之美”）：按读音对回原字
+  var pyHit = vselPyFind(info, P, startI);
+  if (pyHit) return pyHit;
+  var pl = P.length, n = norm.length;
+  if (pl < 2) return null;
+  // 语音识别有同音/吞字时：以首字/末字/首二字/末二字 为锚，取对齐窗口做 LCS 对齐，只取“真正对上的首尾”
+  var anchors = [], guard;
+  function collect(sub, off) {
+    if (!sub) return;
+    var pos = norm.indexOf(sub, startI), g = 0;
+    while (pos >= 0 && g < 240) { anchors.push(pos - off); pos = norm.indexOf(sub, pos + 1); g++; }
+  }
+  collect(P.charAt(0), 0);
+  collect(P.charAt(pl - 1), pl - 1);
+  if (pl >= 3) { collect(P.substr(0, 2), 0); collect(P.substr(pl - 2), pl - 2); }
+  var seen = {}, best = null;
+  for (var k = 0; k < anchors.length; k++) {
+    var ws = anchors[k] - 2;
+    if (ws < startI) ws = startI;
+    if (ws > n - 1) ws = n - 1;
+    if (seen['w' + ws]) continue; seen['w' + ws] = 1;
+    var wl = Math.min(pl + 5, n - ws);
+    var W = norm.substr(ws, wl);
+    var pairs = vselLcsAlign(P, W);
+    if (pairs.length < 2) continue;
+    var sc = pairs.length / pl;
+    if (sc < 0.62) continue;
+    var firstPi = pairs[0][0], lastPi = pairs[pairs.length - 1][0];
+    var firstWi = pairs[0][1], lastWi = pairs[pairs.length - 1][1];
+    var cand = {
+      a: ws + firstWi, b: ws + lastWi + 1, sc: sc,
+      edgeOK: (firstPi === 0 ? 1 : 0) + (lastPi === pl - 1 ? 1 : 0),
+      spanDiff: Math.abs((lastWi - firstWi + 1) - pl), ws: ws,
+      leadMiss: firstPi > 0, tailMiss: lastPi < pl - 1
+    };
+    var better = false;
+    if (!best) better = true;
+    else if (cand.sc > best.sc + 1e-9) better = true;
+    else if (Math.abs(cand.sc - best.sc) <= 1e-9) {
+      if (cand.edgeOK > best.edgeOK) better = true;
+      else if (cand.edgeOK === best.edgeOK && cand.spanDiff < best.spanDiff) better = true;
+      else if (cand.edgeOK === best.edgeOK && cand.spanDiff === best.spanDiff && cand.a < best.a) better = true;
+    }
+    if (better) best = cand;
+  }
+  if (!best) return null;
+  return { s: idx[best.a], e: idx[best.b - 1] + 1, ns: best.a, ne: best.b, score: best.sc, fuzzy: true, leadMiss: best.leadMiss, tailMiss: best.tailMiss };
+}
+function parseVoiceFromTo(raw) {
+  var s = String(raw || '').replace(/\s+/g, '').replace(/^(嗯|啊|呃|那个|就是|请|帮我|给我)+/g, '');
+  var m = s.match(/^(?:从|由|自)?(.{2,}?)(?:开始|起)?[，,。]?(?:一直|然后|再)?(?:到|至)(.{2,}?)(?:结束|为止|那里|那里结束|那里为止)?[。!！]?$/);
+  if (m) {
+    var a = m[1].replace(/^(从|由|自)/, ''), b = m[2];
+    if (a.length >= 2 && b.length >= 2) return { from: a, to: b };
+  }
+  var m2 = s.match(/^(.{2,}?)(?:开始|起)[，,。]?(.{2,}?)(?:结束|为止)$/);
+  if (m2 && m2[1].length >= 2 && m2[2].length >= 2) return { from: m2[1], to: m2[2] };
+  return null;
+}
+function resetVoiceSelState() {
+  var had = !!(voiceSel.armed || voiceSel.from || voiceSel.to || voiceSel.fromPos);
+  voiceSel.armed = false; voiceSel.from = ''; voiceSel.to = ''; voiceSel.fromPos = null;
+  if ($('vselFrom')) $('vselFrom').value = '';
+  if ($('vselTo')) $('vselTo').value = '';
+  updateVoiceArmedUI();
+  return had;
+}
+function vselPageRange() {
+  // 当前页的字符偏移区间 [s, e]（e 为本页最后一个字之后）
+  if (!cur.ready || !cur.blocks || !cur.blocks.length) return null;
+  var s, e;
+  if (S.turn === 'scroll') { e = pageEndOffset(cur.page); s = cur.page <= 0 ? 0 : pageEndOffset(cur.page - 1); }
+  else { e = pageEndOffsetAt(cur.page); s = cur.page <= 0 ? 0 : pageEndOffsetAt(cur.page - 1); }
+  if (!(e > s)) return null;
+  return { s: s, e: e };
+}
+function vselNormAt(info, charOff) {
+  // 字符偏移 → 规范化文本下标（第一个字符偏移 >= charOff 的规范化字）
+  var idx = info.idx, lo = 0, hi = idx.length;
+  while (lo < hi) { var mid = (lo + hi) >> 1; if (idx[mid] < charOff) lo = mid + 1; else hi = mid; }
+  return lo;
+}
+function vselFindPage(info, phrase, fromNorm) {
+  // 只在当前页里找：命中位置必须落在当页（同一篇里别页有相同语句时，优先当页、不跑去别页）
+  var pg = vselPageRange(); if (!pg) return null;
+  var pi = vselNormAt(info, pg.s);
+  var r = fuzzyFind(info, phrase, Math.max(pi, fromNorm || 0));
+  if (r && r.s >= pg.s && r.s < pg.e) return r;
+  return null;
+}
+function vselFindBest(info, phrase, fromNorm) {
+  // 当页优先，但不能“将就”：当页命中的把握 >= 全章最佳时才用当页的（当页只是模糊蹭上、别处有更准的原句时仍用全章的）
+  var rAll = fuzzyFind(info, phrase, fromNorm || 0);
+  var rp = vselFindPage(info, phrase, fromNorm);
+  if (rp && (!rAll || rp.score >= rAll.score - 1e-9)) return rp;
+  return rAll;
+}
+function vselArmPos(rp, text) {
+  // 记下起点的实际位置（字符偏移）：翻到别的页再说终点时按这里算，不会因同句重复而选偏
+  return { s: (rp.fuzzy && rp.leadMiss) ? vselSnapStart(rp.s) : rp.s, e: rp.e, text: text, ch: cur.chapter, book: cur.bookId };
+}
+function vselFromPosValid(text) {
+  var fp = voiceSel.fromPos, lastE = cur.blocks && cur.blocks.length ? cur.blocks[cur.blocks.length - 1].e : 0;
+  return !!(voiceSel.armed && fp && fp.text === text && fp.ch === cur.chapter && fp.book === cur.bookId && fp.s >= 0 && fp.s < lastE && fp.e <= lastE);
+}
+function vselResolveFrom(info, text) {
+  // 起点：已记住的起点位置优先（同一篇内）；否则先找当页、再找全章
+  var r1 = null;
+  if (vselFromPosValid(text)) {
+    var fp = voiceSel.fromPos;
+    r1 = { s: fp.s, e: fp.e, ns: vselNormAt(info, fp.s), ne: vselNormAt(info, fp.e), score: 1, leadMiss: false, saved: true };
+  }
+  if (!r1) r1 = vselFindBest(info, text, 0);
+  if (!r1) return null;
+  var startE = (r1.fuzzy && r1.leadMiss) ? vselSnapStart(r1.s) : r1.s;
+  var ne = (typeof r1.ne === 'number') ? r1.ne : vselNormAt(info, r1.e);
+  return { r1: r1, startE: startE, ne: ne };
+}
+function tryArmFrom(text) {
+  var t = String(text || '').trim();
+  if (normPhrase(t).length < 2) { toast('没听清，请再说一次', 2200); return; }
+  if (!cur.book || !cur.ready) return;
+  var info = normInfo(chapterTextAll());
+  var r1 = vselFindBest(info, t, 0);
+  if (!r1) { toast('这一章里没找到「' + t + '」，换一句试试（比如这句话开头的几个字）', 3200); return; }
+  voiceSel.from = t; voiceSel.to = ''; voiceSel.armed = true;
+  voiceSel.fromPos = vselArmPos(r1, t);
+  var f = $('vselFrom'), tt = $('vselTo'); if (f) f.value = t; if (tt) tt.value = '';
+  closeVoiceSel();
+  updateVoiceArmedUI();
+  toast('已记住起点。往后翻到要停的那一页，点顶部提示条或顶栏 🎤：说最后一句（也可说“到这里”选到本页末尾）', 3600);
+}
+function updateVoiceArmedUI() {
+  var btn = document.querySelector('.tb-voice'); if (btn) btn.classList.toggle('armed', !!voiceSel.armed);
+  var h = $('voiceHint'); if (!h) return;
+  if (voiceSel.armed) {
+    var t = voiceSel.from || '';
+    if (t.length > 14) t = t.slice(0, 14) + '…';
+    var el = $('voiceHintText'); if (el) el.textContent = '已记住起点「' + t + '」— 翻页后点这里：说最后一句';
+    h.classList.remove('hidden');
+  } else h.classList.add('hidden');
+}
+function clearVoiceArm(silent) {
+  resetVoiceSelState();
+  if (!silent) toast('已取消记住的起点', 1800);
+}
+function asstShowTab(tab, keepListen) {
+  tab = (tab === 'sel') ? 'sel' : 'say';
+  if (tab !== 'sel' && vselListen && vselListen.active && !keepListen) vselListenCancel();
+  asst.tab = tab;
+  var root = document.querySelector('#voiceSelModal .vsel-assistant');
+  if (root) { root.classList.toggle('tab-say', tab === 'say'); root.classList.toggle('tab-sel', tab === 'sel'); }
+  var ts = $('asstTabSay'), tl = $('asstTabSel');
+  if (ts) ts.classList.toggle('active', tab === 'say');
+  if (tl) tl.classList.toggle('active', tab === 'sel');
+  var pane = $('asstPaneSay'); if (pane) pane.classList.toggle('hidden', tab !== 'say');
+  var box = $('vselSelBox'); if (box) box.classList.toggle('hidden', tab !== 'sel');
+  if (tab === 'sel' && typeof vselListenUI === 'function') vselListenUI();
+  syncVselMoreLabel();
+}
+function asstTab(tab) { asstShowTab(tab); }
+function toggleVselMore(force) {
+  var b = $('vselSelBox'); if (!b) return;
+  var toSel = (force === true) ? true : (force === false ? false : b.classList.contains('hidden'));
+  asstShowTab(toSel ? 'sel' : 'say');
+}
+function syncVselMoreLabel() {
+  var m = $('vselMore'), b = $('vselSelBox'); if (!m) return;
+  var open = b && !b.classList.contains('hidden');
+  m.textContent = '按句选段并复制（说“从……到……”）' + (open ? ' ▴' : ' ▾');
+}
+function openVoiceSel(auto) {
+  var tv = voiceSel.to && voiceSel.to.indexOf('__') !== 0 ? voiceSel.to : '';
+  if ($('vselFrom')) $('vselFrom').value = voiceSel.from || '';
+  if ($('vselTo')) $('vselTo').value = tv;
+  var hasFrom = !!(voiceSel.from && normPhrase(voiceSel.from).length >= 2);
+  // 只有“已记住起点”（armed）才自动落到按句选段页；只是输入框里剩过字的不算，免得点开语音助手没法直接说指令
+  var selMode = !!voiceSel.armed && hasFrom;
+  var tip = $('vselArmedTip');
+  if (tip) {
+    if (voiceSel.armed && voiceSel.from) { tip.textContent = '已记住起点「' + voiceSel.from + '」——翻到要停的那一页，说最后一句；只记得开头就说「到这里」'; tip.classList.remove('hidden'); }
+    else tip.classList.add('hidden');
+  }
+  var ai = $('asstInput'); if (ai) ai.value = '';
+  $('voiceSelModal').classList.remove('hidden');
+  // 已记住起点 / 已填起点：面板直接落到「按句选段复制」页；否则落到「说指令」页
+  var vbx = document.querySelector('#voiceSelModal .vsel-assistant');
+  if (vbx) vbx.classList.toggle('armed-mode', !!voiceSel.armed);
+  asstShowTab(selMode ? 'sel' : 'say');
+  asst.open = true;
+  asst.stopByUser = false;      // 每次打开面板都默认“持续聆听”
+  asstSyncContUI();
+  if (asst.lastRaw || asst.lastReply) asstRenderLast(asst.lastRaw, asst.lastReply, asst.lastRes);
+  if (!asst.listening) {
+    asstShowLive(asst.tab === 'sel' ? '点麦克风说起点/终点' : '马上开始听，直接说就行…', '');
+    asstShowHint(asst.tab === 'sel' ? ASST_HINT_DEF : ASST_HINT_DEF);
+  }
+  asstUpdateMicUI();
+  syncVoiceFab();
+  syncWake();
+  if (auto) autoListenForPanel();
+}
+function autoListenForPanel() {
+  // 点开语音助手 / 顶栏小麦克风：马上开始收音，不用再点圆形麦克风；说完一句自动接着听下一句（持续聆听）
+  if (!asst.open) return;
+  asst.stopByUser = false;
+  if (asst.tab === 'sel') {
+    setTimeout(function () {
+      if (!asst.open || asst.tab !== 'sel' || asst.listening || vselListen.active) return;
+      voiceSay((voiceSel.armed && normPhrase(voiceSel.from).length >= 2) ? 'to' : 'from');
+    }, 80);
+    return;
+  }
+  setTimeout(function () {
+    if (!asst.open || asst.tab !== 'say' || asst.listening || vselListen.active) return;
+    asstStartListen();
+  }, 60);
+}
+function closeVoiceSel() {
+  if (vselListen && vselListen.active) vselListenCancel();
+  var m = $('voiceSelModal'); if (m) m.classList.add('hidden');
+  asst.open = false;
+  if (asst.relistenTimer) { clearTimeout(asst.relistenTimer); asst.relistenTimer = 0; }
+  asst.relistenAfterReply = false;
+  if (asst.listening) {
+    if (window.Android && Android.speechCancel) { try { Android.speechCancel(); } catch (e) {} }
+    asst.listening = false; asst.phase = '';
+  }
+  asstUpdateMicUI();
+  asst.wakeListenPending = false; asst.nativeAckPending = false;
+  try { syncWake(); } catch (e) {}
+  setTimeout(function () { try { syncWake(); } catch (e) {} }, 600);
+}
+var vselListen = { target: '', active: false, phase: '', partial: '' };
+function vselInputSync() {
+  var f = $('vselFrom'), t = $('vselTo');
+  if (f) { var nf = f.value.trim(); if (nf !== voiceSel.from) { voiceSel.from = nf; voiceSel.fromPos = null; } }
+  if (t) {
+    var tv = t.value.trim();
+    if (tv.indexOf('（本页末尾）') < 0 && tv.indexOf('（本篇结尾）') < 0) voiceSel.to = tv;
+  }
+}
+function vselInputFor(t) { return t === 'from' ? $('vselFrom') : (t === 'to' ? $('vselTo') : (t === 'ask' ? $('askInput') : null)); }
+function vselLiveFor(t) { return t === 'ask' ? $('askLive') : $('vselLive'); }
+function vselListenUI() {
+  var on = !!(vselListen && vselListen.active), tg = vselListen ? vselListen.target : '';
+  var bs = document.querySelectorAll('[data-vsel-listen]');
+  [].forEach.call(bs, function (b) { b.classList.toggle('listening', on && b.getAttribute('data-vsel-listen') === tg); });
+  var inps = document.querySelectorAll('.vsel-input.listening');
+  [].forEach.call(inps, function (x) { x.classList.remove('listening'); });
+  if (!on) {
+    var l1 = $('vselLive'), l2 = $('askLive');
+    if (l1) { l1.classList.add('hidden'); l1.textContent = ''; }
+    if (l2) { l2.classList.add('hidden'); l2.textContent = ''; }
+    return;
+  }
+  var el = vselLiveFor(tg); if (!el) return;
+  el.classList.remove('hidden');
+  var inp = vselInputFor(tg); if (inp) inp.classList.add('listening');
+  if (vselListen.phase === 'processing') el.textContent = '听清了，正在填入…';
+  else if (vselListen.partial) el.innerHTML = '🎤 听到：<b>' + asstEsc(vselListen.partial) + '</b>';
+  else {
+    var who = tg === 'from' ? '起点那句话' : (tg === 'to' ? '最后一句（也可说“到这里”）' : (tg === 'ask' ? '你的问题' : '“从……到……”'));
+    el.innerHTML = '🎤 正在听，请说 <b>' + who + '</b>…（说完自动填入）';
+  }
+}
+function vselOnState(st) {
+  if (!vselListen.active) return;
+  if (st === 'processing') vselListen.phase = 'processing';
+  else if (st === 'ready' || st === 'speaking') vselListen.phase = 'listening';
+  vselListenUI();
+}
+function vselOnPartial(text) {
+  if (!vselListen.active || !text) return;
+  vselListen.partial = text; vselListen.phase = 'heard';
+  var inp = vselInputFor(vselListen.target); if (inp) inp.value = text;
+  vselListenUI();
+}
+function vselListenEnd() {
+  vselListen.active = false; vselListen.target = ''; vselListen.phase = ''; vselListen.partial = '';
+  vselListenUI();
+}
+function vselListenCancel() {
+  if (vselListen.active) { try { if (window.Android && Android.speechCancel) Android.speechCancel(); } catch (e) {} }
+  vselListenEnd();
+}
+function voiceSay(target) {
+  target = target || 'all';
+  if (!window.Android) { toast('当前环境不支持系统语音识别，可以直接打字，或用输入法的语音输入（键盘上的麦克风）', 3000); return; }
+  // 再点同一个 🎤：停止收音，已听到的内容会交回来
+  if (vselListen.active && vselListen.target === target) {
+    try { if (Android.speechStop) Android.speechStop(); } catch (e) {}
+    vselListen.phase = 'processing'; vselListenUI();
+    return;
+  }
+  if (vselListen.active) vselListenCancel();
+  if (asst.listening) asstStopListen(true);
+  if (ask.speaking) stopPlainSpeech();
+  var avail = false;
+  try { if (Android.speechAvailable) avail = !!Android.speechAvailable(); } catch (e) {}
+  if (avail && Android.speechStart) {
+    // 应用内实时听写（与语音助手同一个引擎）：不弹系统界面，边说边出字
+    vselListen = { target: target, active: true, phase: 'starting', partial: '' };
+    vselListenUI();
+    setTimeout(function () { var lv = vselLiveFor(target); if (lv && lv.scrollIntoView) { try { lv.scrollIntoView({ block: 'center' }); } catch (e) {} } }, 30);
+    try { Android.speechStart(target); }
+    catch (e) { vselListenEnd(); toast('语音识别启动失败，可以直接打字', 2400); }
+    return;
+  }
+  if (Android.startVoiceInput) {
+    var prompt = target === 'from' ? '请说起始的那句话' : (target === 'to' ? '请说结束的那句话' : (target === 'ask' ? '请说出你的问题，比如：妄念很多怎么办' : '请说：从……到……'));
+    try { Android.startVoiceInput(prompt, target); } catch (e) { toast('语音识别启动失败，可以直接打字', 2400); }
+    return;
+  }
+  toast('当前环境不支持系统语音识别，可以直接打字，或用输入法的语音输入', 3000);
+}
+function vselPickCandidate(rs, fromNorm) {
+  // 语音识别常给多个候选：选“能在本章对上（含同音字）”的那条，都能对上时优先当前页的；都不对上时退回第一条
+  var info = normInfo(chapterTextAll()), best = '', bestSc = -1;
+  for (var i = 0; i < rs.length && i < 8; i++) {
+    var t = String(rs[i] || '').trim(); if (!t) continue;
+    var rp = vselFindPage(info, t, fromNorm || 0);
+    var ra = fuzzyFind(info, t, fromNorm || 0);
+    var r = (rp && (!ra || rp.score >= ra.score - 1e-9)) ? rp : ra;
+    if (r) { var sc = r.score + (r.pinyin ? 0.04 : 0) + (r === rp ? 0.2 : 0); if (sc > bestSc) { bestSc = sc; best = t; } }
+  }
+  if (best) return best;
+  for (var k = 0; k < rs.length; k++) { var s = String(rs[k] || '').trim(); if (s) return s; }
+  return '';
+}
+function onVoiceResult(p) {
+  if (!p) return;
+  var tgt = p.target || 'from';
+  if (tgt === 'wake') { onWakeResult(p); return; }
+  if (tgt === 'assistant') { asstOnVoiceResult(p); return; }
+  vselListenEnd();
+  if (!p.ok) { if (!p.cancelled) toast(p.error || '没听清，请再说一次', 2600); return; }
+  var rs = p.results || [];
+  if (tgt === 'all') {
+    for (var i = 0; i < rs.length; i++) {
+      var pr = parseVoiceFromTo(rs[i]);
+      if (pr) { $('vselFrom').value = pr.from; $('vselTo').value = pr.to; voiceSel.from = pr.from; voiceSel.to = pr.to; voiceSelectGo(); return; }
+    }
+    // 没听出「从…到…」：把这句话当作起点记住（面板收起，翻页后再说终点）
+    if (rs.length) { tryArmFrom(rs[0]); }
+    return;
+  }
+  if (tgt === 'ask') { var pk = rs[0] || ''; if (pk) { if ($('askInput')) $('askInput').value = pk; askStart(pk, true); } return; }
+  if (tgt === 'from') {
+    if (!rs.length) return;
+    var pf = vselPickCandidate(rs, 0);
+    if (!pf) return;
+    $('vselFrom').value = pf; voiceSel.from = pf; tryArmFrom(pf); return;
+  }
+  // 终点：先看有没有“到这里/到本页末尾”，否则挑最对得上的候选
+  if (!rs.length) return;
+  var pick = '';
+  for (var e0 = 0; e0 < rs.length; e0++) { var s0 = String(rs[e0] || '').trim(); if (isChapEndPhrase(s0) || isPageEndPhrase(s0)) { pick = s0; break; } }
+  if (!pick) pick = vselPickCandidate(rs, 0) || String(rs[0] || '').trim();
+  if (!pick) return;
+  var fr = (($('vselFrom') && $('vselFrom').value) || voiceSel.from || '').trim();
+  if (isChapEndPhrase(pick)) {
+    $('vselTo').value = '（本篇结尾）'; voiceSel.to = '__CHAP_END__';
+    if (normPhrase(fr).length >= 2) { voiceSelectPageEnd('chap'); return; }
+  } else if (isPageEndPhrase(pick)) {
+    $('vselTo').value = '（本页末尾）'; voiceSel.to = '__PAGE_END__';
+    if (normPhrase(fr).length >= 2) { voiceSelectPageEnd('page'); return; }
+  }
+  $('vselTo').value = pick; voiceSel.to = pick;
+  if (normPhrase(fr).length >= 2) voiceSelectGo();   // 起点已记住 → 直接选中并复制
+  else toast('已识别终点：' + pick + '；还差起点，请点①的 🎤 说起点', 2600);
+}
+function isPageEndPhrase(s) {
+  var t = asstClean(s);
+  return /^(到这里|到这|就到这里|到这页|到这页结束|到这一页|到这一页结束|到这一页最后|到这一页为止|到本页|到本页末尾|到本页最后|到本页结束|到本页为止|到页末|到页尾|到页尾结束|到此为止|到这里为止|到这里结束|就这样|就这样吧|好了|够了|可以了|选到这一页|选到本页|选到这里|到这里停)$/.test(t);
+}
+function isChapEndPhrase(s) {
+  var t = asstClean(s);
+  return /^(到本篇结尾|到本章结尾|到这一章结束|到这一篇结束|到本篇末尾|到本章末尾|到章末|到篇尾|到篇末|到结尾|到最末尾|到章末结束|选到本篇结尾|选到本章结尾|选到章末|到这一章最后|到这一篇最后)$/.test(t);
+}
+function finishVoiceSelect(start, end) {
+  closeVoiceSel();
+  voiceSel.armed = false; voiceSel.from = ''; voiceSel.to = ''; voiceSel.fromPos = null;
+  if ($('vselFrom')) $('vselFrom').value = '';
+  if ($('vselTo')) $('vselTo').value = '';
+  updateVoiceArmedUI();
+  enterCustomSel(start, end, pageOfOffset(start));
+  var out = textBetween(start, end);
+  copyOut(out);
+  setTimeout(function () { toast('已选中并复制 ' + out.length + ' 字 · 可点「高亮 / 日签」', 2600); }, 600);
+}
+function voiceSelectGo() {
+  if (!cur.book || !cur.ready) { toast('请先打开一本书'); return; }
+  var f = ($('vselFrom').value || '').trim(), t = ($('vselTo').value || '').trim();
+  voiceSel.from = f; voiceSel.to = t;
+  if (normPhrase(f).length < 2) { toast('请先说说「从哪句话开始」', 2400); return; }
+  var info = normInfo(chapterTextAll());
+  var fr = vselResolveFrom(info, f);
+  if (!fr) { toast('这一章里没找到「' + f + '」，换一句试试（比如这句话开头的几个字）', 3200); return; }
+  var r1 = fr.r1, startE = fr.startE;
+  voiceSel.fromPos = { s: startE, e: r1.e, text: f, ch: cur.chapter, book: cur.bookId };
+  var lastE = cur.blocks.length ? cur.blocks[cur.blocks.length - 1].e : 0;
+  var isChap = (t === '（本篇结尾）' || t === '__CHAP_END__' || isChapEndPhrase(t));
+  if (t === '（本页末尾）' || t === '__PAGE_END__' || isPageEndPhrase(t) || isChap) {
+    var endE = isChap ? lastE : pageEndOffsetAt(cur.page);
+    if (endE <= startE + 1) { toast(isChap ? '起点已经是本篇最后一个字了' : '本页到起点就结束了，请翻到下一页再说「到这里」', 2600); return; }
+    finishVoiceSelect(startE, endE); return;
+  }
+  if (normPhrase(t).length < 2) { toast('请再说说「到哪句话结束」，也可以说「到这里」选到本页末尾', 2800); return; }
+  // 终点：优先当前页（起点之后、当页以内）且把握不低于全章最佳的；否则往起点之后的全章找
+  var r2 = vselFindBest(info, t, fr.ne);
+  if (!r2) {
+    var r2b = fuzzyFind(info, t, 0);
+    if (r2b && r2b.e > r1.s + 1) r2 = r2b;
+  }
+  if (!r2) { toast('在起点之后没找到「' + t + '」这句；也可以说「到这里」选到本页末尾', 3200); return; }
+  if (r2.e <= startE) { toast('终点在起点前面了，请把两句顺序换一下', 2600); return; }
+  var endE2 = vselExtendEnd(r2.e);
+  if (endE2 <= startE + 1) endE2 = r2.e;
+  finishVoiceSelect(startE, endE2);
+}
+// 选到本页末尾 / 本篇结尾：不记得（或说不出）最后一句也能选完
+function voiceSelectPageEnd(which) {
+  if (!cur.book || !cur.ready) { toast('请先打开一本书'); return; }
+  var f = (($('vselFrom') && $('vselFrom').value) || voiceSel.from || '').trim();
+  if (normPhrase(f).length < 2) { toast('请先说说从哪句话开始（点①的 🎤 说起点）', 2600); return; }
+  var info = normInfo(chapterTextAll());
+  var fr = vselResolveFrom(info, f);
+  if (!fr) { toast('这一章里没找到「' + f + '」，换一句试试（比如开头几个字）', 3000); return; }
+  var startE = fr.startE;
+  var lastE = cur.blocks.length ? cur.blocks[cur.blocks.length - 1].e : 0;
+  var end = (which === 'chap') ? lastE : pageEndOffsetAt(cur.page);
+  if (end <= startE + 1) { toast(which === 'chap' ? '起点已经是本篇最后一个字了' : '本页到起点就结束了，请翻到你要停的那一页再说「到这里」', 2600); return; }
+  finishVoiceSelect(startE, end);
+}
+function minVoiceSel() {
+  vselInputSync();
+  var f = voiceSel.from || '';
+  if (!voiceSel.armed && cur.book && cur.ready && normPhrase(f).length >= 2) {
+    // 手动打了起点再收起：本章里找得到就照样记住（优先当页），翻页回来还在
+    var info = normInfo(chapterTextAll());
+    var rp = vselFindBest(info, f, 0);
+    if (rp) { voiceSel.armed = true; voiceSel.fromPos = vselArmPos(rp, f); }
+  }
+  var armed = !!voiceSel.armed;
+  vselListenCancel();
+  closeVoiceSel();
+  updateVoiceArmedUI();
+  if (armed) toast('已记住起点。翻到要停的那一页，点顶部提示条或顶栏 🎤：说最后一句（也可说“到这里”）', 2800);
+  else toast('已收起，点顶栏 🎤 可再打开', 1600);
 }
 function enterCustomSel(anchor, end, targetPage) {
   if (!cur.blocks.length) return;
@@ -856,6 +1806,7 @@ function enterCustomSel(anchor, end, targetPage) {
     if (S.turn === 'scroll') { cur.page = targetPage; var area = $('pageArea'); try { area.scrollTo({ top: targetPage * cur.pageH, behavior: 'smooth' }); } catch (e) { area.scrollTop = targetPage * cur.pageH; } updatePageUI(); afterPageChange(); }
     else setPage(targetPage, true, targetPage > cur.page ? 1 : -1);
   }
+  syncVoiceFab();
   var delay = changed ? (S.turn === 'scroll' ? 140 : 380) : 40;
   setTimeout(function () { if (sel && sel.custom) { drawCustomSel(); vibrate(6); } }, delay);
 }
@@ -879,6 +1830,30 @@ function onSelDragMove(e) {
   var x = t.clientX, y = t.clientY;
   var clip = $('pageClip').getBoundingClientRect();
   var lastE = cur.blocks[cur.blocks.length - 1].e;
+  if (selDrag.which === 'start') {
+    // 拖起点手柄（前光标）：在起点所在页内移动；手指到第一行以上 = 本页第一个字；始终至少保留 1 个字
+    var soff = null;
+    if (S.turn !== 'scroll') {
+      var pageFirst = cur.page <= 0 ? 0 : pageEndOffsetAt(cur.page - 1);
+      var fr = rectAtCharOff(pageFirst);
+      if (fr && y <= fr.top + 6) soff = pageFirst;
+    }
+    if (soff == null) {
+      soff = offsetFromPoint(x, y);
+      if (soff == null) soff = offsetFromPoint(clamp(x, clip.left + 3, clip.right - 3), clamp(y, clip.top + 3, clip.bottom - 3));
+      if (soff == null) return;
+      soff = clamp(soff, 0, sel.end - 1);
+      // 候选必须在本页可见（防 caret 在空白/页外拿到别页的偏移导致跳动），否则保持原选区不动
+      if (soff < sel.end - 1 && !rectAtCharOff(soff)) return;
+    }
+    if (soff > sel.end - 1) soff = sel.end - 1;
+    if (soff < 0) soff = 0;
+    if (soff !== sel.start) {
+      sel.start = soff; extAnchor = soff; sel.text = textBetween(sel.start, sel.end);
+      drawCustomSel();
+    }
+    return;
+  }
   var maxEnd = (S.turn === 'scroll') ? lastE : Math.min(lastE, pageEndOffsetAt(cur.page));
   if (maxEnd <= sel.start) return;
   var off = null;
@@ -925,7 +1900,7 @@ function onSelLayerDown(e) {
   if (!h || !sel || !sel.custom) return;
   e.preventDefault(); e.stopPropagation();
   if (e.pointerId != null && h.setPointerCapture) { try { h.setPointerCapture(e.pointerId); } catch (x) {} }
-  selDrag = { id: e.pointerId || 1 };
+  selDrag = { id: e.pointerId || 1, which: (h.id === 'selHandleStart') ? 'start' : 'end' };
   lastToolbarTouch = Date.now();
   var rd = $('reader'); if (rd) rd.classList.add('sel-dragging'); // 拖动时隐藏工具条，让出手指空间
   window.addEventListener('pointermove', onSelDragMove, { passive: false });
@@ -983,13 +1958,14 @@ function showSelToolbar(range) {
   // 颜色选中态
   [].forEach.call($('selColors').children, function (d, i) { d.classList.toggle('active', COLORS[i] === (S.selColor || 'yellow')); });
 }
-function hideSel() { $('selToolbar').classList.add('hidden'); var sl = $('selLayer'); if (sl) sl.innerHTML = ''; hideSelHandle(); var rd = $('reader'); if (rd) rd.classList.remove('sel-dragging'); if (sel) { sel = null; } extAnchor = null; lastAutoEnd = -1; selDrag = null; }
+function hideSel() { $('selToolbar').classList.add('hidden'); var sl = $('selLayer'); if (sl) sl.innerHTML = ''; hideSelHandle(); var rd = $('reader'); if (rd) rd.classList.remove('sel-dragging'); if (sel) { sel = null; } extAnchor = null; lastAutoEnd = -1; selDrag = null; syncVoiceFab(); }
 function clearSelectionOnly() {
   try { window.getSelection().removeAllRanges(); } catch (e) {}
   $('selToolbar').classList.add('hidden'); var sl = $('selLayer'); if (sl) sl.innerHTML = '';
   hideSelHandle();
   var rd = $('reader'); if (rd) rd.classList.remove('sel-dragging');
   sel = null; extAnchor = null; lastAutoEnd = -1; selDrag = null;
+  syncVoiceFab();
 }
 function setSelColor(c) {
   S.selColor = c; persist();
@@ -1000,7 +1976,7 @@ function setSelColor(c) {
 function selAction(action) {
   if (!sel) return;
   var s = sel;
-  if (action === 'copy') { Android.copyText(s.text); clearSelectionOnly(); return; }
+  if (action === 'copy') { copyOut(s.text); clearSelectionOnly(); return; }
   if (action === 'hl' || action === 'ul') {
     addAnnotation({ chapter: cur.chapter, start: s.start, end: s.end, text: s.text, type: action, color: S.selColor || 'yellow', note: '', tags: [] });
     clearSelectionOnly(); vibrate(10); toast(action === 'hl' ? '已高亮' : '已划线');
@@ -1119,6 +2095,7 @@ function onContentClick(e) {
   if (sel && sel.custom) { if (Date.now() - lastSelDragEnd < 400) return; clearSelectionOnly(); return; }
   if (sel || Date.now() - lastSwipeAt < 380) return;
   var t = e.target;
+  if (t && t.closest && t.closest('.fold-btn')) return; // 点「展开/收起白话译文」按钮不触发翻页/沉浸切换
   if (t && t.closest && t.closest('.audio-card')) return; // 原音卡片内的点击不触发翻页/沉浸切换
   var id = t && t.getAttribute ? (t.getAttribute('data-id') || (t.closest ? (t.closest('[data-id]') || { getAttribute: function () { return null; } }).getAttribute('data-id') : null)) : null;
   if (id) {
@@ -1139,6 +2116,7 @@ var barsHidden = false;
 function toggleBars() {
   barsHidden = !barsHidden;
   ['topBar', 'bottomBar', 'pageInfo'].forEach(function (id) { $(id).style.visibility = barsHidden ? 'hidden' : 'visible'; });
+  syncVoiceFab();
 }
 
 // ====================== 笔记面板 ======================
@@ -1186,7 +2164,14 @@ function jumpToNote(id) {
   if (n.chapter !== cur.chapter) {
     loadChapter(n.chapter, { offset: n.start });
   } else {
-    var p = pageOfOffset(n.start); setPage(p, true, p >= cur.page ? 1 : -1);
+    var c = cur.book.chapters[cur.chapter];
+    var g = foldGroupAtOffset(c, n.start);
+    if (g && c.folds && c._foldOpen && !c._foldOpen[g]) {
+      c._foldOpen[g] = true;
+      rerenderChapterAfterFold(n.start);
+    } else {
+      var p = pageOfOffset(n.start); setPage(p, true, p >= cur.page ? 1 : -1);
+    }
   }
 }
 function editNote(id) { openNoteEditor(id); }
@@ -1202,7 +2187,7 @@ function syncAudioBar() {
   if (!avail) {
     bar.classList.add('hidden'); audio.min = false;
     if (mini) mini.classList.add('hidden');
-    syncMinis(); positionTtsBar(); return;
+    syncMinis(); positionTtsBar(); syncVoiceFab(); return;
   }
   var tr = cfg.tracks[audio.idx] || cfg.tracks[0];
   $('audioTitle').textContent = audio.title || tr.name;
@@ -1223,6 +2208,7 @@ function syncAudioBar() {
   }
   syncMinis();
   positionTtsBar();
+  syncVoiceFab();
 }
 // 朗读条避让原音播放条（原音条高度随屏宽变化，按实际高度算）
 function positionTtsBar() {
@@ -1236,6 +2222,7 @@ function audioPlay(idx) {
   var cfg = audioCfg(); if (!cfg) return;
   var tr = cfg.tracks[idx]; if (!tr) return;
   var switching = audio.active || audio.state === 'playing' || audio.state === 'paused' || audio.state === 'loading';
+  if (ask.speaking) stopPlainSpeech();
   if (tts.active) stopTts();
   clearTimeout(audioSwitchTimer);
   audio.idx = idx; audio.title = tr.name; audio.baseSub = tr.sub; audio.state = 'loading'; audio.active = true;
@@ -1301,6 +2288,7 @@ function onAudioState(payload) {
     else if (audio.state === 'idle' && was === 'playing') toast('原音播放完毕');
   }
   syncAudioBar();
+  try { syncWake(); } catch (e) {}
 }
 
 // ====================== 朗读 ======================
@@ -1326,6 +2314,7 @@ function buildSentences() {
   var ENDS = '。！？!?；;…', TAIL = '”’」』）)]', CONT = '，,、：:';
   cur.blocks.forEach(function (bl, bi) {
     var text = bl.x, n = text.length, i = 0, pieces = [];
+    if (bl.t === 'fold' || bl.t === 'note') return;   // 折叠按钮、校勘记不朗读
     if (!/[\u4e00-\u9fffA-Za-z0-9]/.test(text)) return;   // 至少要有一个可读的字（纯标点/符号的块跳过）
     // 逐字扫描断句：句末标点(+连续标点/收尾引号括号)才算断句；
     // 若标点后紧跟逗号/顿号/冒号（如“……，”“什么？”、“什么？”），说明还在句中，不断开
@@ -1367,18 +2356,20 @@ function buildSentences() {
 }
 function startTTS(fromChar) {
   if (!cur.book || !cur.ready) return;
-  // 原音在播时先暂停，避免两个声音叠在一起
+  // 问书朗读 / 原音在播时先停掉，避免两个声音叠在一起
+  if (ask.speaking) stopPlainSpeech();
   if (audio.state === 'playing' || audio.state === 'loading') { try { if (window.Android && Android.audioPause) Android.audioPause(); } catch (e) {} }
   var sents = buildSentences();
   if (!sents.length) { toast('本章没有可朗读的内容'); return; }
-  tts.sentences = sents;
+  tts.sentences = sents; tts.holdFollow = false;
   tts.curRange = null; clearOverlay();
   var off = (typeof fromChar === 'number') ? fromChar : cur.anchor;
   var idx = 0;
   for (var i = 0; i < sents.length; i++) { if (sents[i].e > off + 1) { idx = i; break; } idx = i; }
   // 若当前位置恰好在句首之前，选包含它的句子
   for (var j = 0; j < sents.length; j++) { if (off >= sents[j].s && off < sents[j].e) { idx = j; break; } }
-  tts.idx = idx; tts.active = true; tts.state = 'loading'; tts.min = false;
+  tts.idx = idx; tts.active = true; tts.state = 'loading'; tts.min = false; tts.followWait = false;
+  asst.readGuard = true; syncWakeGuard();   // 朗读期间让原生守住麦克风权限：息屏也能喊“如意”
   // 每句后的分隔类型：s=句号结束，p=段落结束，c=超长句按逗号拆开
   var seps = [];
   for (var q = 0; q < sents.length; q++) {
@@ -1388,12 +2379,18 @@ function startTTS(fromChar) {
     else if (nx.block !== sents[q].block) seps.push('p');
     else seps.push('s');
   }
-  var payload = { texts: sents.map(function (x) { return x.x; }), starts: sents.map(function (x) { return x.s; }), ends: sents.map(function (x) { return x.e; }), blocks: sents.map(function (x) { return x.block; }), seps: seps, book: cur.book.title, chapter: cur.chapterTitle, engine: (S.ttsVoice === 'system') ? 'offline' : 'online' };
+  var payload = { texts: sents.map(function (x) { return x.x; }), starts: sents.map(function (x) { return x.s; }), ends: sents.map(function (x) { return x.e; }), blocks: sents.map(function (x) { return x.block; }), seps: seps, book: cur.book.title, chapter: cur.chapterTitle, engine: (S.ttsVoice === 'system') ? 'offline' : 'online', followMs: (+S.followSec > 0 ? Math.round(+S.followSec * 1000) : 0) };
   tts.mode = payload.engine;
   showTtsBar();
   updateTtsBar();
   askBatteryOnce();
   try { Android.ttsSpeak(JSON.stringify(payload), idx, S.ttsRate); } catch (e) { toast('朗读启动失败'); tts.active = false; hideTtsBar(); }
+  // 已有定时关闭：把剩余时间交给朗读服务（跨句/跨篇保持），并刷新朗读条上的状态
+  if (tts.sleepAt && tts.sleepAt > Date.now() && window.Android && Android.ttsSetSleepTimer) {
+    try { Android.ttsSetSleepTimer(tts.sleepAt - Date.now()); } catch (e) {}
+  }
+  syncTtsExtras(); syncVoiceFab();
+  try { syncWake(); } catch (e) {}
 }
 function askBatteryOnce() {
   if (S.battAsked) return;
@@ -1414,12 +2411,17 @@ function ttsToggle() {
   else { try { Android.ttsResume(); } catch (e) {} }
 }
 function stopTts() {
+  clearSleepTimer(true);
   try { Android.ttsStop(); } catch (e) {}
   resetTtsUI();
 }
 function resetTtsUI() {
-  tts.active = false; tts.state = 'idle'; tts.curRange = null; tts.sentences = []; tts.autoStarting = false; tts.min = false;
-  clearOverlay(); hideTtsBar(); updateTtsButton();
+  tts.active = false; tts.state = 'idle'; tts.curRange = null; tts.sentences = []; tts.autoStarting = false; tts.min = false; tts.followWait = false; tts.holdFollow = false;
+  // 在 App 里停止朗读：朗读守护可以收起；息屏时先留着，等回到 App 再收（免得息屏中重新开读要起前台服务被系统拦）
+  if (appFg) asst.readGuard = false;
+  syncWakeGuard();
+  clearOverlay(); hideTtsBar(); updateTtsButton(); syncTtsExtras(); syncVoiceFab();
+  try { syncWake(); } catch (e) {}
 }
 function ttsPrev() { if (!tts.active) return; try { Android.ttsPrev(); } catch (e) {} }
 function ttsNext() { if (!tts.active) return; try { Android.ttsNext(); } catch (e) {} }
@@ -1437,11 +2439,13 @@ function showTtsBar() {
   updateTtsButton();
   syncMinis();
   positionTtsBar();
+  syncVoiceFab();
 }
 function hideTtsBar() {
   $('ttsBar').classList.add('hidden'); $('ttsBar').classList.remove('lift');
   var mini = $('ttsMini'); if (mini) mini.classList.add('hidden');
   syncMinis();
+  syncVoiceFab();
 }
 function minTtsBar() { if (!tts.active) return; tts.min = true; showTtsBar(); }
 function restoreTtsBar() { tts.min = false; showTtsBar(); updateTtsBar(); }
@@ -1457,13 +2461,22 @@ function updateTtsBar() {
   tg.textContent = playing ? '⏸' : '▶';
   var mode = $('ttsMode');
   var mname = tts.mode === 'online' ? '云扬声（云扬原声）' : '手机系统语音';
-  mode.textContent = mname + ' · ' + (tts.state === 'loading' ? '准备中…' : tts.state === 'paused' ? '已暂停' : tts.state === 'playing' ? '朗读中' : '');
+  var stTxt = tts.state === 'loading' ? '准备中…' : tts.state === 'paused' ? '已暂停' : tts.state === 'playing' ? '朗读中' : '';
+  if (tts.followWait && (tts.state === 'playing' || tts.state === 'loading')) stTxt = '跟读停顿中 · 请朗读（' + (+S.followSec || 4) + ' 秒后继续）';
+  mode.textContent = mname + ' · ' + stTxt;
   var s = tts.sentences[tts.idx];
   if (s) { var t = s.x; $('ttsTitle').textContent = t.length > 26 ? t.slice(0, 26) + '…' : t; }
   var sr = $('ttsRate'); if (sr) { sr.value = S.ttsRate; $('ttsRateVal').textContent = fmtRate(S.ttsRate); }
+  syncTtsExtras();
 }
-function onTtsRateInput(v) { $('ttsRateVal').textContent = fmtRate(v); }
-function onTtsRateChange(v) { setDefaultRate(+v); }
+var rateInputTimer = 0;
+function onTtsRateInput(v) {
+  $('ttsRateVal').textContent = fmtRate(v);
+  // 拖动时停一下（260ms）就立即按新语速重读，不等松手也能听出快慢
+  clearTimeout(rateInputTimer);
+  if (tts.active) rateInputTimer = setTimeout(function () { setDefaultRate(+v); }, 260);
+}
+function onTtsRateChange(v) { clearTimeout(rateInputTimer); setDefaultRate(+v); }
 
 // --- 高亮当前朗读句 ---
 function pointAt(blockEl, local) {
@@ -1531,6 +2544,7 @@ function showSentence(start, end) {
   autoPageForRange(start, end);
 }
 function autoPageForRange(start, end) {
+  if (tts.holdFollow) return;   // 用户正拖着阅读进度条看别处：先别让朗读把页拽回去，松手后按新位置续读
   var area = $('pageArea'), ar = area.getBoundingClientRect();
   var r = makeRange(start, end); if (!r) return;
   var rects = r.getClientRects(); if (!rects.length) return;
@@ -1568,6 +2582,7 @@ function nativeEvent(event, payload) {
       tts.state = payload.state || 'idle';
       if (payload.mode) tts.mode = payload.mode;
       if (typeof payload.rate === 'number') { tts.rate = payload.rate; }
+      if (tts.state !== 'playing') tts.followWait = false;
       if (tts.state === 'loading' || tts.state === 'playing' || tts.state === 'paused') {
         if (!tts.active && payload.state !== 'stopped') { tts.active = true; }
         showTtsBar(); updateTtsBar(); updateTtsButton();
@@ -1580,7 +2595,9 @@ function nativeEvent(event, payload) {
     } else if (event === 'ttsSentence') {
       if (!payload) return;
       tts.idx = payload.index || 0; tts.curRange = { start: payload.start, end: payload.end };
-      showSentence(payload.start, payload.end);
+      tts.followWait = false;
+      showSentence(payload.start, payload.end);   // 用户正拖着进度条时，showSentence 不自动翻页
+      tts.holdFollow = false;
       updateTtsBar();
     } else if (event === 'ttsEngine') {
       if (!payload) return;
@@ -1592,6 +2609,7 @@ function nativeEvent(event, payload) {
       }
     } else if (event === 'ttsRate') {
       if (payload && typeof payload.rate === 'number') { tts.rate = payload.rate; }
+      try { updateTtsBar(); } catch (e) {}
     } else if (event === 'ttsChapterEnd') {
       // 结束后由 ttsState=ended 统一处理
     } else if (event === 'bgImage') {
@@ -1605,6 +2623,45 @@ function nativeEvent(event, payload) {
       else toast('图片处理失败，请换一张试试');
     } else if (event === 'diarySaved') {
       if (payload && payload.ok && !payload.share) toast('已保存到相册（相册 › 安祥禅日签）', 2000);
+    } else if (event === 'voiceResult') {
+      onVoiceResult(payload);
+    } else if (event === 'ttsFollowWait') {
+      tts.followWait = true; updateTtsBar();
+    } else if (event === 'ttsSleep') {
+      onSleepFired();
+    } else if (event === 'plainTtsState') {
+      var pst = (payload && payload.state) || '';
+      if (pst === 'speaking') ask.speaking = true;
+      else { ask.speaking = false; ask.speakingIdx = -1; }
+      askSyncSpeakBtns();
+      try { dailySyncSpeakBtn(); } catch (e) {}
+      // 语音助手说完回话 → 连续听模式下接着听下一条
+      if (pst !== 'speaking' && asst.relistenAfterReply) {
+        asst.relistenAfterReply = false;
+        if (asstCanHearNow()) asstScheduleRelisten(380);
+      }
+      // 喊“如意”唤醒后应了一声“如意在，请说”→ 说完立刻开始听指令（原生 ackAndListen 会自己接到听指令，这里不重复起）
+      if (pst !== 'speaking' && asst.wakeListenPending) {
+        asst.wakeListenPending = false;
+        if (!asst.nativeAckPending && asst.open && asst.tab === 'say') asstStartListen();
+        asst.nativeAckPending = false;
+      }
+      try { syncWake(); } catch (e) {}
+    } else if (event === 'speechState') {
+      if (vselListen.active) vselOnState(payload && payload.state); else asstOnState(payload && payload.state);
+    } else if (event === 'speechRms') {
+      var amic = $('asstMic');
+      if (amic && payload) amic.style.setProperty('--lv', String(Math.max(0, Math.min(10, +payload.level || 0))));
+    } else if (event === 'speechPartial') {
+      if (vselListen.active) vselOnPartial(payload && payload.text); else asstOnPartial(payload && payload.text);
+    } else if (event === 'openDaily') {
+      if (payload) openDaily(payload.slot, typeof payload.idx === 'number' ? payload.idx : undefined); else openDaily();
+    } else if (event === 'dailyTimePicked') {
+      onDailyTimePicked(payload);
+    } else if (event === 'updateChecked') {
+      // 原生完成一次更新检查后才计入节流时间：成功 3 小时内不重查，失败 10 分钟后重试（旧逻辑请求前就锁 24 小时，网络差一天都不再查）
+      if (payload && payload.ok) saveJSON('ax_upd2', { t: Date.now(), ok: true });
+      else saveJSON('ax_upd2', { t: Date.now(), ok: false });
     }
   } catch (e) { try { toast('事件处理异常：' + e.message); } catch (x) {} }
 }
@@ -1616,7 +2673,7 @@ function handleTtsFinished(ended) {
       tts.active = false; hideTtsBar(); updateTtsButton();
       loadChapter(cur.chapter, { page: 0 });
       toast('单篇循环 · 重新朗读本篇', 1400);
-      setTimeout(function () { if (!tts.active) startTTS(0); }, 220);
+      startTTS(0);   // 直接续读（不用 setTimeout：息屏时 JS 定时器会被节流）
       return;
     }
     if (S.autoNext && cur.chapter + 1 < cur.book.chapters.length) {
@@ -1624,7 +2681,7 @@ function handleTtsFinished(ended) {
       var next = cur.chapter + 1;
       tts.active = false; hideTtsBar(); updateTtsButton();
       loadChapter(next, { page: 0 });
-      setTimeout(function () { if (!tts.active) startTTS(0); }, 150);
+      startTTS(0);   // 直接续读（不用 setTimeout：息屏时 JS 定时器会被节流）
       return;
     }
   }
@@ -1633,10 +2690,13 @@ function handleTtsFinished(ended) {
     else toast('本章已读完');
     try { Android.ttsStop(); } catch (e) {}
   }
+  clearSleepTimer(true);
   resetTtsUI();
 }
 
 // ====================== 版本更新提醒 ======================
+var UPD_OK_GAP = 3 * 3600000;   // 检查成功后 3 小时内不重复静默检查
+var UPD_FAIL_GAP = 10 * 60000;  // 检查失败（无网/超时等）10 分钟后重试，网络恢复后能及时收到更新
 function checkUpdate(manual) {
   manual = (manual === true);
   if (!UPDATE_URL) {
@@ -1645,14 +2705,27 @@ function checkUpdate(manual) {
   }
   if (!window.Android || !Android.checkUpdate) { if (manual) toast('当前环境不支持检查更新'); return; }
   if (!manual) {
-    var last = loadJSON('ax_upd', 0);
-    if (Date.now() - (last || 0) < 86400000) return; // 静默检查 24 小时最多一次
+    var st = loadJSON('ax_upd2', null);
+    if (st && st.t) {
+      var gap = st.ok ? UPD_OK_GAP : UPD_FAIL_GAP;
+      if (Date.now() - st.t < gap) return;
+    }
   }
-  saveJSON('ax_upd', Date.now());
   try {
-    Android.checkUpdate(UPDATE_URL, !manual);
+    // 带时间戳参数，避免被 CDN/系统缓存住旧清单
+    Android.checkUpdate(UPDATE_URL + (UPDATE_URL.indexOf('?') >= 0 ? '&' : '?') + '_=' + Date.now(), !manual);
     if (manual) toast('正在检查更新…', 1400);
   } catch (e) { if (manual) toast('检查更新失败'); }
+}
+function onAppResume() {
+  appFg = true;
+  if (!tts.active) asst.readGuard = false;
+  try { syncWakeGuard(); } catch (e) {}
+  try { if (S && S.anOnline && window.Android && Android.anOnline) Android.anOnline(true); } catch (e) {}
+  try { syncWake(); } catch (e) {}
+  // 从后台切回前台时也静默检查一次（受节流控制）：只在冷启动查一次的话，App 长期驻留后台就永远收不到更新提示
+  try { checkUpdate(false); } catch (e) {}
+  try { if (daily.open) dailySyncSetUI(); else renderDailyCard(); } catch (e) {}
 }
 
 // ====================== 返回与导航 ======================
@@ -1661,15 +2734,17 @@ function saveAndGoShelf() {
 }
 function backToShelf() {
   if (cur.book && cur.ready) savePosition();
+  if (ask.speaking) stopPlainSpeech();
   if (tts.active) stopTts();
   if (audio.active || audio.state === 'playing' || audio.state === 'paused' || audio.state === 'loading') audioStop();
   clearSelectionOnly();
-  closePanels(); closeAbout(); closeNoteEditor();
+  closePanels(); closeAbout(); closeNoteEditor(); closeAsk(); closeVoiceSel();
   $('reader').classList.add('hidden'); $('shelf').classList.remove('hidden');
   syncAudioBar();
   barsHidden = false; ['topBar', 'bottomBar', 'pageInfo'].forEach(function (id) { $(id).style.visibility = 'visible'; });
   cur.ready = false;
   renderShelf();
+  syncVoiceFab();
 }
 function continueReading() {
   var last = loadJSON('ax_last', null);
@@ -1678,6 +2753,11 @@ function continueReading() {
 }
 function openBookFromShelf(id, resume) { openBook(id, resume); }
 function handleBack() {
+  if (!$('sleepSheet').classList.contains('hidden')) { closeSleepSheet(); return 'handled'; }
+  if (!$('diaryModal').classList.contains('hidden')) { closeDiary(); return 'handled'; }
+  if (!$('dailyModal').classList.contains('hidden')) { closeDaily(); return 'handled'; }
+  if (!$('askModal').classList.contains('hidden')) { closeAsk(); return 'handled'; }
+  if (!$('voiceSelModal').classList.contains('hidden')) { closeVoiceSel(); return 'handled'; }
   if (!$('noteEditor').classList.contains('hidden')) { closeNoteEditor(); return 'handled'; }
   if (!$('aboutModal').classList.contains('hidden')) { closeAbout(); return 'handled'; }
   var anyPanel = ['tocPanel', 'notesPanel', 'settingsPanel', 'searchPanel'].some(function (id) { return !$(id).classList.contains('hidden'); });
@@ -1735,7 +2815,7 @@ function clearSearch() {
 }
 function escRe(t) { return t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 function srchTerms(q) {
-  var arr = String(q || '').trim().split(/\s+/).filter(function (t) { return t.length > 0; });
+  var arr = toSimp(String(q || '')).trim().split(/\s+/).filter(function (t) { return t.length > 0; });
   var out = [];
   arr.forEach(function (t) { if (out.length < 4 && out.indexOf(t) < 0) out.push(t); });
   return out;
@@ -1815,7 +2895,7 @@ function searchJump(bid, ch, bi) {
   var off = (bi >= 0 && c._blocks && c._blocks[bi]) ? (c._blocks[bi].s || 0) : 0;
   loadChapter(ch, { offset: off });
   if (bi >= 0) {
-    var el = contentEl(bi);
+    var el = contentEl(cur.blocks.indexOf(c._blocks[bi]));
     if (el) {
       el.classList.add('search-flash');
       setTimeout(function () { el.classList.remove('search-flash'); }, 2800);
@@ -1846,7 +2926,7 @@ var DIARY_TPL = {
 var diary = {
   open: false, text: '', source: '', bookId: '', chapter: 0, tpl: 'topbar', size: '3:4', colorTarget: null, colChars: 20,
   bg: '#fbf9f3', band: '#3f5d57', color: '#1e2822', font: 'song', scale: 100,
-  alignH: 'center', alignV: 'mid', overlay: 'none', opacity: 60, photoSrc: '', photoImg: null,
+  alignH: 'left', alignV: 'mid', overlay: 'none', opacity: 60, photoSrc: '', photoImg: null,
   seed: (Date.now() & 0x7fffffff) ^ 0x5bd1e995, jitter: 0, imgs: {}, raf: 0, inited: false, lastDataUrl: ''
 };
 
@@ -2390,7 +3470,7 @@ function diaryPickColor(target) {
 function diaryResetDefaults() {
   var t = DIARY_TPL[diary.tpl] || DIARY_TPL.topbar;
   diary.bg = t.bg; diary.color = t.color; diary.band = t.band || '#b5342a';
-  diary.scale = 100; diary.alignH = 'center'; diary.alignV = 'mid'; diary.font = 'song'; diary.colChars = 20;
+  diary.scale = 100; diary.alignH = 'left'; diary.alignV = 'mid'; diary.font = 'song'; diary.colChars = 20;
   dpSyncFromColor = true;
   diarySyncUI(); diaryScheduleRender(false);
   toast('已还原为默认配色与版式', 1700);
@@ -2420,7 +3500,7 @@ function diaryApplyTplDefaults(tplId) {
   diary.bg = t.bg; diary.band = t.band || '#b5342a'; diary.color = t.color;
   dpSyncFromColor = true;
   // 模板不带图：叠加图与透明度沿用用户上次的选择
-  diary.alignH = 'center'; diary.alignV = 'mid';
+  diary.alignH = 'left'; diary.alignV = 'mid';
 }
 function openDiaryModal(opt) {
   opt = opt || {};
@@ -2512,6 +3592,2254 @@ function diaryOnNativeImage(dataUrl) {
   diaryLoadImg(dataUrl, function (im) { diary.photoImg = im; diarySyncUI(); diaryScheduleRender(true); });
 }
 
+// ====================== 离线问书（本地问答/章节索引；不联网） ======================
+var ASK_PUNCT = /[\s\u3000，。！？、；：\u201c\u201d\u2018\u2019「」『』（）()《》〈〉【】·.,!?;:~…—\-]+/g;
+var ASK_FILLERS = ['请问一下', '我想问一下', '我想问', '想问一下', '想问', '请问', '耕云导师', '耕云老师', '耕云先生', '耕云', '导师', '老师',
+  '书里', '书上', '书中', '书本里', '里面', '帮我查一下', '帮我查查', '帮我找一下', '帮我找找', '帮我看看', '帮我', '查一下', '查查',
+  '找一下', '找找', '搜一下', '搜搜', '看看', '告诉我', '说一下', '说说', '讲讲', '讲一讲', '关于', '对于', '有关', '到底', '究竟',
+  '怎么办才好', '怎么办', '怎么对治', '如何对治', '怎么处理', '该怎么', '应该怎么', '应该怎么办', '要怎么办', '怎么做', '如何做',
+  '怎么修', '如何修', '怎样才能', '怎么才能', '如何才能', '什么叫', '什么是', '啥叫', '啥是', '是什么意思', '是什么', '为什么', '为啥',
+  '怎么样', '怎么', '如何', '什么', '心里', '心中', '老是', '总是', '经常', '一直', '觉得', '感觉', '自己', '我们',
+  '的', '了', '吗', '呢', '啊', '呀', '吧', '嘛', '哦', '我', '你', '您'];
+ASK_FILLERS.sort(function (a, b) { return b.length - a.length; });
+var ask = { idx: null, docs: null, df: null, N: 0, q: '', found: [], speaking: false, speakingIdx: -1, open: false };
+var BOOK_TITLE_CACHE = {};
+
+function clipText(t, n) { t = String(t || ''); return t.length > n ? t.slice(0, n) + '…' : t; }
+function bookTitle(id) {
+  if (BOOK_TITLE_CACHE[id]) return BOOK_TITLE_CACHE[id];
+  var b = null;
+  for (var i = 0; i < catalog.length; i++) if (catalog[i].id === id) { b = catalog[i]; break; }
+  return BOOK_TITLE_CACHE[id] = (b ? b.title : id);
+}
+function askClean(s) {
+  s = String(s || '');
+  for (var i = 0; i < ASK_FILLERS.length; i++) s = s.split(ASK_FILLERS[i]).join('');
+  return s.replace(ASK_PUNCT, '');
+}
+function askBigrams(s) {
+  var out = [], i; s = String(s || '');
+  if (s.length <= 1) { if (s) out.push(s); return out; }
+  for (i = 0; i < s.length - 1; i++) out.push(s.slice(i, i + 2));
+  return out;
+}
+function askEnsure() {
+  if (ask.docs) return !!ask.idx;
+  var idx = null;
+  try { idx = JSON.parse(Android.readAsset('ask_index.json')); } catch (e) { idx = null; }
+  if (!idx || !idx.faqs) { ask.idx = null; return false; }
+  ask.idx = idx;
+  var docs = [], i;
+  for (i = 0; i < idx.faqs.length; i++) {
+    var f = idx.faqs[i];
+    docs.push({ k: 'faq', i: i, id: i, q: f.q, body: f.q + ' ' + f.q + ' ' + f.a, f: f });
+  }
+  var base = idx.faqs.length;
+  var chs = idx.chs || [];
+  for (i = 0; i < chs.length; i++) {
+    var c = chs[i];
+    docs.push({ k: 'ch', i: i, id: base + i, q: c.t, body: c.t + ' ' + c.t + ' ' + c.t + ' ' + (c.x || ''), f: c });
+  }
+  ask.docs = docs; ask.N = docs.length; ask.df = null;
+  return true;
+}
+function askEnsureDf() {
+  if (ask.df) return;
+  var df = {}, i, j;
+  for (i = 0; i < ask.docs.length; i++) {
+    var gs = askBigrams(ask.docs[i].body), seen = {};
+    for (j = 0; j < gs.length; j++) { var g = gs[j]; if (!seen[g]) { seen[g] = 1; df[g] = (df[g] || 0) + 1; } }
+  }
+  ask.df = df;
+}
+function askCount(s, g) {
+  var c = 0, p = 0;
+  while (c < 3) { var k = s.indexOf(g, p); if (k < 0) break; c++; p = k + g.length; }
+  return c;
+}
+function askSearch(q, topn) {
+  q = toSimp(String(q || ''));
+  if (!askEnsure()) return [];
+  askEnsureDf();
+  var core = askClean(q); if (!core) return [];
+  var base = {}, gs = askBigrams(core), i, j, g;
+  for (i = 0; i < gs.length; i++) base[gs[i]] = 1;
+  var syn = ask.idx.syn || [];
+  for (i = 0; i < syn.length; i++) {
+    var grp = syn[i], hit = false;
+    for (j = 0; j < grp.length; j++) if (grp[j].length >= 2 && core.indexOf(grp[j]) >= 0) { hit = true; break; }
+    if (!hit) continue;
+    for (j = 0; j < grp.length; j++) {
+      if (grp[j].length < 2 || core.indexOf(grp[j]) >= 0) continue;
+      var g2 = askBigrams(grp[j]);
+      for (var k = 0; k < g2.length; k++) if (!base[g2[k]]) base[g2[k]] = 0.4;
+    }
+  }
+  var terms = [], tot = 0;
+  for (g in base) {
+    var c = ask.df[g] || 0;
+    if (c > 0) { var idf = Math.log(1 + ask.N / c); terms.push({ g: g, w: base[g], idf: idf }); tot += idf * base[g]; }
+  }
+  if (!terms.length) return [];
+  var boost = {}, guides = ask.idx.guides || [];
+  for (i = 0; i < guides.length; i++) {
+    var kws = guides[i].kw || [], hit2 = false;
+    for (j = 0; j < kws.length; j++) if (core.indexOf(kws[j]) >= 0) { hit2 = true; break; }
+    if (hit2) { var ids = guides[i].ids || []; for (j = 0; j < ids.length; j++) boost[ids[j]] = (boost[ids[j]] || 0) + 1.0; }
+  }
+  var out = [];
+  for (i = 0; i < ask.docs.length; i++) {
+    var d = ask.docs[i], matched = 0, pm = 0;
+    for (j = 0; j < terms.length; j++) {
+      var tm = terms[j], cnt = askCount(d.body, tm.g);
+      if (cnt) matched += tm.idf * tm.w * (1 + 0.05 * Math.min(cnt - 1, 2));
+      if (d.q.indexOf(tm.g) >= 0) pm += tm.idf;
+    }
+    var bst = boost[d.id] || 0;
+    if (!matched && !bst) continue;
+    var cov = tot ? matched / tot : 0;
+    var bonus = 0;
+    if (core.length >= 2) {
+      if (d.q.indexOf(core) >= 0) bonus += 0.9;
+      else if (d.q.length >= 2 && core.indexOf(d.q) >= 0) bonus += 0.7;
+      else if (d.body.indexOf(core) >= 0) bonus += 0.25;
+    }
+    var score = cov + 0.22 * (pm / tot) + bonus + bst;
+    if (d.k === 'faq') score *= 1.04;
+    if (score > 0.25) out.push({ d: d, sc: score });
+  }
+  out.sort(function (a, b) { return b.sc - a.sc; });
+  var res = [], lim = Math.min(topn || 4, out.length);
+  for (i = 0; i < lim; i++) res.push(out[i].d);
+  return res;
+}
+
+// ---- 问书界面 ----
+function stopPlainSpeech() {
+  try { if (window.Android && Android.stopPlain) Android.stopPlain(); } catch (e) {}
+  if (ask.speaking) { ask.speaking = false; ask.speakingIdx = -1; askSyncSpeakBtns(); }
+}
+function askAskSay() {}
+function askReadText(d) {
+  if (!d) return '';
+  if (d.k === 'faq') return '《' + bookTitle(d.f.b) + '》。问：' + d.f.q + ' 答：' + String(d.f.a).replace(/\s+/g, ' ');
+  return '《' + bookTitle(d.f.b) + '》' + d.f.t + '。' + (d.f.x || '');
+}
+function askSyncSpeakBtns() {
+  var btns = document.querySelectorAll('#askBody .ask-speak');
+  for (var i = 0; i < btns.length; i++) {
+    var b = btns[i], on = ask.speaking && (+b.getAttribute('data-i')) === ask.speakingIdx;
+    b.textContent = on ? '⏹ 停止朗读' : '🔊 听答案';
+    b.classList.toggle('on', !!on);
+  }
+}
+function askSpeak(idx) {
+  var d = ask.found[idx]; if (!d) return;
+  if (ask.speaking) { stopPlainSpeech(); return; }
+  if (tts.active) stopTts();
+  if (audio.state === 'playing' || audio.state === 'loading') { try { if (window.Android && Android.audioPause) Android.audioPause(); } catch (e) {} }
+  ask.speaking = true; ask.speakingIdx = idx; askSyncSpeakBtns();
+  if (window.Android && Android.speakPlain) {
+    try { Android.speakPlain(askReadText(d), S.ttsRate); }
+    catch (e) { ask.speaking = false; ask.speakingIdx = -1; askSyncSpeakBtns(); toast('朗读失败'); }
+  } else {
+    ask.speaking = false; ask.speakingIdx = -1; askSyncSpeakBtns();
+    toast('当前环境不支持语音朗读');
+  }
+}
+function askHotChips() {
+  var hot = (ask.idx && ask.idx.hot) || [];
+  if (!hot.length) return '';
+  var h = '<div class="ask-hot-t">可以直接点下面这些问题：</div><div class="asst-chips">';
+  for (var i = 0; i < hot.length; i++) h += '<button class="asst-chip" onclick="App.askHot(' + i + ')">' + esc(hot[i]) + '</button>';
+  return h + '</div>';
+}
+function askCardHtml(d, idx, primary) {
+  var f = d.f, isFaq = d.k === 'faq';
+  var src = '《' + bookTitle(f.b) + '》' + (isFaq && f.ct ? ' · ' + f.ct : '');
+  var q = isFaq ? f.q : f.t;
+  var ans = isFaq ? f.a : (f.x || '');
+  if (!primary) ans = clipText(String(ans).replace(/\n/g, ' '), 92);
+  var speaking = ask.speaking && ask.speakingIdx === idx;
+  return '<div class="ask-card' + (primary ? ' primary' : '') + '">' +
+    '<div class="ask-src">' + esc(src) + '</div>' +
+    '<div class="ask-q">' + (isFaq ? '问：' : '') + esc(q) + '</div>' +
+    '<div class="ask-a">' + esc(ans).replace(/\n/g, '<br>') + '</div>' +
+    '<div class="ask-acts">' +
+      '<button class="ask-btn ask-speak' + (speaking ? ' on' : '') + '" data-i="' + idx + '" onclick="App.askSpeak(' + idx + ')">' + (speaking ? '⏹ 停止朗读' : '🔊 听答案') + '</button>' +
+      '<button class="ask-btn primary" onclick="App.askJump(' + idx + ')">看原文 ›</button>' +
+    '</div></div>';
+}
+function askRender() {
+  var body = $('askBody'), info = $('askInfo'); if (!body) return;
+  if (!ask.q) {
+    if (info) info.textContent = '离线检索 · 不联网';
+    body.innerHTML = '<div class="ask-intro">不知道问什么？点下面的问题试试；也可以点输入框右边的 🎤 直接说。</div>' + askHotChips();
+    return;
+  }
+  if (!ask.found.length) {
+    if (info) info.textContent = '没有找到很贴切的原文';
+    body.innerHTML = '<div class="ask-empty">书里没找到和「' + esc(ask.q) + '」很贴近的整段原话。<br>换个说法再试，比如用书里的词：观心、保任、安祥、忏悔、业障、持诵……</div>' + askHotChips();
+    return;
+  }
+  var h = '<div class="ask-lead">下面都是书里的原话（按贴近程度排序）：</div>';
+  h += askCardHtml(ask.found[0], 0, true);
+  if (ask.found.length > 1) {
+    h += '<div class="ask-more-t">其他相关</div>';
+    for (var i = 1; i < ask.found.length; i++) h += askCardHtml(ask.found[i], i, false);
+  }
+  body.innerHTML = h;
+  body.scrollTop = 0;
+  if (info) info.textContent = '找到 ' + ask.found.length + ' 条相关原文（离线检索）';
+}
+function askOpenModal() {
+  closeVoiceSel();
+  ask.open = true;
+  var m = $('askModal'); if (m) m.classList.remove('hidden');
+  syncVoiceFab();
+}
+function closeAsk() {
+  ask.open = false;
+  var m = $('askModal'); if (m) m.classList.add('hidden');
+  if (ask.speaking) stopPlainSpeech();
+  syncVoiceFab();
+}
+function askRun(q, fromVoice) {
+  q = String(q || '').trim();
+  if (!ask.open) askOpenModal();
+  if (!askEnsure()) {
+    closeAsk();
+    toast('问答索引不可用，已改用全文搜索', 2000);
+    openSearch();
+    srch.scope = 'all'; syncSearchScope();
+    var si = $('searchInput'); if (si) si.value = q;
+    runSearch(q);
+    return;
+  }
+  ask.q = q;
+  if (ask.speaking) stopPlainSpeech();
+  ask.found = q ? askSearch(q, 4) : [];
+  askRender();
+  if (fromVoice && ask.found.length) setTimeout(function () { if (ask.open && ask.q === q && ask.found.length) askSpeak(0); }, 320);
+}
+function askStart(q, fromVoice) {
+  askOpenModal();
+  var inp = $('askInput'); if (inp) inp.value = q || '';
+  askRun(q || '', fromVoice);
+}
+function askInputGo() {
+  var q = ($('askInput') && $('askInput').value || '').trim();
+  if (!q) { toast('请先说或输入你的问题', 1800); return; }
+  askRun(q, false);
+}
+function askHot(i) {
+  var hot = (ask.idx && ask.idx.hot) || []; var q = hot[i]; if (!q) return;
+  if ($('askInput')) $('askInput').value = q;
+  askRun(q, false);
+}
+function askSay() {
+  voiceSay('ask');
+}
+function askJump(idx) {
+  var d = ask.found[idx]; if (!d) return;
+  closeAsk();
+  if (tts.active) stopTts();
+  clearSelectionOnly();
+  var bookId = d.f.b;
+  if (!cur.book || cur.bookId !== bookId || $('reader').classList.contains('hidden')) openBook(bookId, false);
+  var b = cur.book;
+  var ci = clamp(d.f.c, 0, b.chapters.length - 1);
+  if (d.k === 'faq') {
+    loadChapter(ci, { offset: d.f.s });
+    enterCustomSel(d.f.s, d.f.e, pageOfOffset(d.f.s));
+    setTimeout(function () { toast('已定位到原文（可听、可复制、可做日签）', 2200); }, 520);
+  } else {
+    loadChapter(ci, { page: 0 });
+    toast('已打开：' + d.f.t, 1700);
+  }
+  saveLast();
+  syncVoiceFab();
+}
+
+// ====================== 全局语音管家（翻页/朗读/开书/搜索/笔记/日签/听经） ======================
+var BOOK_ALIASES = {
+  axc1: ['安祥禅第一集', '第一集', '安祥禅一'], axc2: ['安祥禅第二集', '第二集', '安祥禅二'], axc3: ['安祥禅第三集', '第三集', '安祥禅三'],
+  gc: ['观潮随笔'], jiehuo: ['耕云解惑录', '解惑录'], airen: ['爱的人生'], shujian: ['耕云书笺', '书笺'],
+  shixiu: ['安祥禅实修心要', '实修心要'], jingang: ['金刚经'], tanjing: ['六祖坛经', '坛经'], xinjing: ['心经'],
+  dabeizhou: ['大悲咒'], xinyao: ['圆悟心要', '心要'], zhengfa: ['正法心传']
+};
+function buildBookAliases() {
+  var arr = [], seen = {};
+  for (var i = 0; i < catalog.length; i++) {
+    var b = catalog[i], list = (BOOK_ALIASES[b.id] || []).slice();
+    list.push(String(b.title || '').replace(/[·\s《》]/g, ''));
+    for (var j = 0; j < list.length; j++) {
+      var a = String(list[j]).replace(/[·\s《》]/g, '');
+      if (a.length < 2 || seen[a]) continue;
+      seen[a] = 1; arr.push({ a: a, id: b.id });
+    }
+  }
+  arr.sort(function (x, y) { return y.a.length - x.a.length; });
+  return arr;
+}
+function findBookByVoice(t) {
+  if (/^(搜索|搜一下|搜搜|查一下|查查|找一下|找找|查找)/.test(t)) return null;
+  var clean = String(t).replace(/[《》\s]/g, '');
+  var mp = clean.match(/^(请|帮我|给我|我要|我想|想|现在|开始|来)+/);
+  if (mp) clean = clean.slice(mp[0].length);
+  var aliases = buildBookAliases(), hit = null, i;
+  // ① 整句就是书名（如“心经”“观潮随笔”）：先按书名认
+  for (i = 0; i < aliases.length; i++) { if (aliases[i].a === clean) { hit = aliases[i]; break; } }
+  var act = '', rest0 = clean;
+  if (!hit) {
+    // ② 开头的动作词（可能重复说：“读读X”“读一读X”“念念X”“打开X”“翻到X”“跳到X”）
+    for (var pass = 0; pass < 3; pass++) {
+      var ma = rest0.match(AGENT_ACT_RE);
+      if (!ma) break;
+      if (!act) act = ma[1];
+      rest0 = rest0.slice(ma[1].length);
+    }
+    // 倒装：“证道歌读给我听”“心经打开”→“把证道歌读给我听”去掉“把”后动作词在后面
+    if (!act) {
+      var mi = rest0.match(/^(.+?)(读给我听|读一读|读读|读一下|朗读一下|朗读|诵读|打开|念一念|念念|念一下|念|听一听|听听|听|看)$/);
+      if (mi && mi[1].length >= 2) { rest0 = mi[1]; act = mi[2]; }
+    }
+    rest0 = rest0.replace(/^(?:找出|找到|找|翻出|翻到|跳到|跳去|跳转到|切到|切换到|转到|进入|那本|这本书的|书里的)/, '');
+    rest0 = rest0.replace(/^(?:一下|一遍|一读|这(?:一)?(?:篇|章|品|本)?|那(?:一)?(?:篇|章|品)?)/, '');
+    // ②b 泛指“打开某一篇文章 / 读一篇 / 看看那篇文章”→ 反问要哪一篇（接着听回答）
+    if (act && /^(?:文章|篇|一篇|一篇文章|某一篇|某一篇文章|某篇|某篇文章|哪篇|哪一篇|哪一篇文章|那篇|那篇文章|这篇|这篇文章|其中一篇|书里的一篇)$/.test(rest0)) {
+      return { askWhich: true, act: act, wantRead: /(朗读|读|念|诵|阅读|看|听)/.test(act), wantAudio: false };
+    }
+    rest0 = rest0.replace(/(这本书|这一章|这一篇|那篇文章|这篇文章|一篇文章|那(?:一)?篇|那(?:一)?章|全篇|全文|原文|原音|吧|给我听|听听|看看|看一下|读读|读一下|听一下|一下|一遍|一遍原文)+$/g, '');
+    if (rest0) {
+      // ②c 书名 + 篇名：“读观潮随笔里的义犬”“打开观潮随笔之冬令进补”
+      var sb = asstStripBookPrefix(rest0);
+      if (sb.bookId && sb.rest && sb.rest.length >= 2) {
+        var bHits = agentFindChapters(sb.rest, sb.bookId);
+        if (!bHits.length) { var bPy = agentPyHits(sb.rest, sb.bookId); if (bPy.length) bHits = bPy; }
+        if (bHits.length) {
+          var bt = bHits[0];
+          var bAudio = !!AUDIO_BOOKS[sb.bookId] && /(原音|播放|放一遍|放一下|听|听听)/.test(act);
+          var bRead = /(朗读|读|念|诵|阅读|看|听)/.test(act);
+          return { id: sb.bookId, act: act, ch: bt.ch, wantAudio: bAudio && bt.ch === 0, wantRead: !bAudio && bRead };
+        }
+      }
+      for (i = 0; i < aliases.length; i++) { if (rest0.indexOf(aliases[i].a) >= 0) { hit = aliases[i]; break; } }
+    }
+    if (hit && !act && rest0 !== hit.a) hit = null;
+  }
+  if (hit) {
+    var id = hit.id;
+    var wantAudio = !!AUDIO_BOOKS[id] && /(原音|播放|放一遍|放一下|听|听听)/.test(act);
+    var wantRead = !wantAudio && /(朗读|读|念|诵|阅读|看|听)/.test(act);
+    return { id: id, act: act, wantAudio: wantAudio, wantRead: wantRead };
+  }
+  // ③ 不是整本书，而是某一本书里的一篇（如“读读证道歌”→《正法心传》的《永嘉证道歌》、“念一念冬令进补”→《观潮随笔》）
+  if (!act || !rest0 || rest0.length < 2) return null;
+  var hits = agentFindChapters(rest0);
+  if (!hits.length) {
+    // 字面没对上：按读音猜（“一拳”→义犬、“永佳证道歌”→永嘉证道歌…）
+    var pyh = agentPyHits(rest0);
+    if (pyh.length) hits = pyh;
+    else { var sg = agentTitleSuggest(rest0); if (sg) hits = [{ bookId: sg.bookId, book: sg.book, ch: sg.ch, title: sg.title, score: 0.86 }]; }
+  }
+  if (!hits.length) return null;
+  var top = hits[0];
+  var wRead = /(朗读|诵读|阅读|读|念|诵|看|听)/.test(act);
+  // 好几篇都像、头一个又不是经论原典 → 不瞎猜，列出来问“要哪一个？”
+  var ambiguous = hits.length > 1 && !AGENT_CLSBOOK[top.bookId] && (top.score - hits[1].score) < 0.25;
+  if (ambiguous) return { pick: true, act: act, wantRead: wRead, wantAudio: false, options: hits.slice(0, 3) };
+  var wAudio = !!AUDIO_BOOKS[top.bookId] && /(原音|播放|放一遍|放一下|听|听听)/.test(act);
+  return { id: top.bookId, act: act, ch: top.ch, wantAudio: wAudio && top.ch === 0, wantRead: !wAudio && wRead };
+}
+function assistantOpenBook(m) {
+  var title = bookTitle(m.id);
+  var chTitle = '';
+  if (m.ch != null) { try { chTitle = (getBook(m.id).chapters[m.ch] || {}).title || ''; } catch (e) {} }
+  var go = function () {
+    if (cur.bookId !== m.id || !cur.ready) openBook(m.id, false);
+    if (m.ch != null && cur.bookId === m.id && cur.ready) jumpChapter(m.ch);
+    agent.lastTarget = { bookId: m.id, ch: (m.ch != null ? m.ch : 0), title: chTitle || title };
+  };
+  var label = '《' + title + '》' + (chTitle ? ' · ' + chTitle : '');
+  if (m.wantAudio && AUDIO_BOOKS[m.id]) {
+    asst.pausedTts = false;
+    go();
+    audioPlay(0);
+    toast('播放原音：' + label, 1800);
+    return;
+  }
+  if (m.wantRead) {
+    asst.pausedTts = false;
+    go();
+    if (cur.bookId === m.id && cur.ready) startTTS(0);   // 直接开读（不靠 setTimeout：息屏时定时器会被节流）
+    toast('开始朗读：' + label, 1800);
+    return;
+  }
+  go();
+  toast('已打开：' + label, 1600);
+}
+// ---------- 语音助手：实时听写 / 连续听 / 口头指令容错 ----------
+var ASST_HINT_DEF = '可以直接说：读读证道歌 · 慢一点 · 下一页 · 复制义犬全文 · 打开某一篇文章 · 我刚才说到哪了';
+var asst = {
+  cont: (loadJSON('ax_asst_cont', true) !== false),   // 连续听：执行完一条，接着听下一条
+  open: false, listening: false, phase: '', heard: false, errCount: 0,
+  pausedTts: false, relistenTimer: 0, relistenAfterReply: false, triedLegacy: false,
+  stopByUser: false,   // 用户手动点了“停止聆听”：面板开着也不再自动听，再点一下麦克风恢复
+  readGuard: false, nativeAckPending: false, _guard: false,
+  lastText: '', lastRaw: '', lastReply: '', lastRes: null, tab: 'say'
+};
+
+// 语音识别的常见同音/近音误写（只用于指令匹配，不改显示给用户的原话）
+var ASST_FIX = [
+  ['烦页', '翻页'], ['反页', '翻页'], ['番页', '翻页'], ['翻叶', '翻页'], ['翻夜', '翻页'],
+  ['下一叶', '下一页'], ['上一叶', '上一页'], ['下一夜', '下一页'], ['上一夜', '上一页'],
+  ['书家', '书架'], ['输架', '书架'], ['书驾', '书架'],
+  ['木录', '目录'], ['目路', '目录'], ['目露', '目录'], ['目陆', '目录'],
+  ['音亮', '音量'], ['阴凉', '音量'], ['声因', '声音'], ['生音', '声音'],
+  ['朗度', '朗读'], ['狼读', '朗读'], ['郎读', '朗读'], ['朗犊', '朗读'],
+  ['解或录', '解惑录'], ['解货录', '解惑录'], ['观潮随比', '观潮随笔'], ['观潮随闭', '观潮随笔'],
+  ['实修新要', '实修心要'], ['圆悟新要', '圆悟心要'], ['正法新传', '正法心传'],
+  ['六组坛经', '六祖坛经'], ['六祖谈经', '六祖坛经'], ['六祖潭经', '六祖坛经'], ['坛精', '坛经'], ['檀经', '坛经'],
+  ['金刚精', '金刚经'], ['大悲洲', '大悲咒'], ['大悲昼', '大悲咒'], ['大悲皱', '大悲咒'],
+  ['杂阿含金', '杂阿含经'], ['跟毒', '跟读'], ['根读', '跟读'], ['日千', '日签'], ['日迁', '日签'],
+  ['定时关毕', '定时关闭'], ['继需', '继续'], ['暂听', '暂停'], ['听只', '停止'], ['关调', '关掉'],
+  ['大深一点', '大声一点'], ['小深一点', '小声一点']
+];
+var ASST_PUNCT = /[\s\u3000，。！？、；：,.!?;:~…\-—─－"“”'‘’「」『』（）()《》〈〉【】\[\]·]/g;
+function asstNorm(raw) {
+  var t = toSimp(String(raw == null ? '' : raw));
+  try { if (t.normalize) t = t.normalize('NFKC'); } catch (e) {}
+  t = t.replace(ASST_PUNCT, '');
+  for (var i = 0; i < ASST_FIX.length; i++) {
+    var f = ASST_FIX[i][0];
+    if (t.indexOf(f) >= 0) t = t.split(f).join(ASST_FIX[i][1]);
+  }
+  return t;
+}
+function asstClean(raw) {
+  var t = asstNorm(raw), prev;
+  do {
+    prev = t;
+    t = t.replace(/^(?:嗯|啊|呃|喂|哎|诶|那个|就是|然后|好的|好|行)+/, '');
+    t = t.replace(/^(?:请|麻烦|帮我|帮忙|你给我|给我|你|您|能不能|可不可以|可以|我想|我要|现在|那就|那|就|先|顺便)+/, '');
+    t = t.replace(/(?:吧|呀|啊|呢|嘛|哦|哈|哟|好吗|行吗|可以吗|好不好|行不行|谢谢|谢谢你)$/, '');
+  } while (t && t !== prev);
+  return t;
+}
+function asstLooksLikeQuestion(raw) {
+  var s = asstNorm(raw);
+  if (!s) return false;
+  if (/(吗|呢|怎么|怎样|如何|为什么|为啥|什么叫|什么是|什么意思|是什么|是不是|能不能|可不可以|要不要|该不该|有没有|对不对|好不好|行不行|多少|咋|哪|谁|为何|何为|何以|怎么会|怎么办|什么|哪些|哪里|哪儿|几)/.test(s)) return true;
+  return s.length >= 12;
+}
+
+// ---------- 语音助手面板：实时文字 / 麦克风动画 / 连续听 ----------
+function asstEsc(x) { return String(x == null ? '' : x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function asstShowLive(text, cls) {
+  var el = $('asstLive'); if (!el) return;
+  el.textContent = text;
+  el.className = 'vasst-live' + (cls ? ' ' + cls : '');
+}
+function asstShowHint(text) { var h = $('asstHint'); if (h) h.textContent = text; }
+function asstSyncContUI() {
+  var cb = $('asstContBtn');
+  if (cb) { cb.classList.toggle('on', !!asst.cont); cb.textContent = asst.cont ? '连续听 开' : '连续听 关'; }
+}
+function asstUpdateMicUI() {
+  var mic = $('asstMic'); if (!mic) return;
+  mic.classList.toggle('listening', !!asst.listening);
+  mic.classList.toggle('thinking', !!(asst.listening && asst.phase === 'processing'));
+  var lb = $('asstMicLabel');
+  if (lb) lb.textContent = asst.listening ? (asst.phase === 'processing' ? '听懂了，马上执行…' : '正在听…（说完自动执行，可以一直说；点 ■ 停）') : (asst.stopByUser ? '已暂停聆听，点麦克风继续' : '点一下，说一句话');
+  asstSyncContUI();
+}
+function asstToggleCont() {
+  asst.cont = !asst.cont;
+  saveJSON('ax_asst_cont', !!asst.cont);
+  asstSyncContUI();
+  toast(asst.cont ? '持续聆听已开：说完一条自动接着听，可以一直说下去' : '持续聆听已关：每说完一条，点麦克风再说', 2200);
+  if (asst.cont) asst.stopByUser = false;
+  if (asst.cont && asst.open && !asst.listening && asstCanHearNow()) asstScheduleRelisten(450);
+}
+function asstRenderLast(raw, reply, res) {
+  asst.lastRaw = raw || ''; asst.lastReply = reply || ''; asst.lastRes = res || asst.lastRes;
+  var el = $('asstLast'); if (!el) return;
+  if (!raw && !reply) { el.classList.add('hidden'); return; }
+  var h = '';
+  if (raw) h += '<div class="vasst-you"><b>你说</b><span>' + asstEsc(raw) + '</span></div>';
+  if (reply) h += '<div class="vasst-res' + (res && res.unknown ? ' warn' : '') + '"><b>助手</b><span>' + asstEsc(reply) + '</span></div>';
+  el.innerHTML = h; el.classList.remove('hidden');
+}
+function asstOtherModalOpen() {
+  // 别的弹窗开着（关于/经典摘录/日签/拍照确认…）：先别收音
+  try {
+    var ms = document.querySelectorAll('.modal');
+    for (var i = 0; i < ms.length; i++) {
+      var m = ms[i]; if (m.id === 'voiceSelModal') continue;
+      if (!m.classList.contains('hidden')) return true;
+    }
+  } catch (e) {}
+  return false;
+}
+function asstCanHearNow() {
+  // 面板开着等指令 / 等回答（对/不/第几个）时：没按停就可以继续听
+  if (!asst.open || asst.listening || asst.stopByUser) return false;
+  if (asst.tab !== 'say') return false;
+  if (vselListen && vselListen.active) return false;
+  if (asstOtherModalOpen()) return false;
+  if (ask.speaking) return false;
+  return true;
+}
+function asstTtsBarge() {
+  // 朗读中“插话”聆听：收到的不是指令（多半是朗读声/杂音）就安静忽略，不回“没听懂”
+  return !!(tts.active && (tts.state === 'playing' || tts.state === 'loading') && asst.open && asst.cont && !asst.stopByUser);
+}
+function asstScheduleRelisten(ms) {
+  if (asst.relistenTimer) { clearTimeout(asst.relistenTimer); asst.relistenTimer = 0; }
+  var wait = typeof ms === 'number' ? ms : 550;
+  if (!asstCanHearNow()) return;
+  if (window.Android && Android.speechStartLater) {
+    // 原生定时器：息屏/后台时 JS 的 setTimeout 会被系统节流（甚至一分钟才跑），续听必须交给原生
+    try {
+      asst.listening = true; asst.phase = 'starting';
+      asstShowLive(asstTtsBarge() ? '正在听…（想说什么直接说，比如“停”“慢一点”）' : '正在听，请说…', 'live');
+      asstUpdateMicUI();
+      Android.speechStartLater('assistant', wait);
+      return;
+    } catch (e) { asst.listening = false; asst.phase = ''; asstUpdateMicUI(); }
+  }
+  asst.relistenTimer = setTimeout(function () {
+    asst.relistenTimer = 0;
+    if (!asstCanHearNow()) return;
+    asstStartListen(true);     // 续听：朗读中就边读边听，不暂停朗读
+  }, wait);
+}
+function asstStopListen(silent) {
+  if (asst.relistenTimer) { clearTimeout(asst.relistenTimer); asst.relistenTimer = 0; }
+  asst.relistenAfterReply = false;
+  if (window.Android && Android.speechCancel) { try { Android.speechCancel(); } catch (e) {} }
+  var was = asst.listening;
+  asst.listening = false; asst.phase = '';
+  asstUpdateMicUI();
+  if (asst.pausedTts) {
+    asst.pausedTts = false;
+    if (tts.active && tts.state === 'paused') { try { if (window.Android && Android.ttsResume) Android.ttsResume(); } catch (e) {} }
+  }
+  if (was && !silent) asstShowLive('已暂停聆听，点麦克风继续说', '');
+}
+function asstStartListen(barge) {
+  if (!window.Android) { toast('当前环境不支持系统语音识别，可以直接打字，或用输入法的语音输入', 3000); return; }
+  if (asst.listening) return;
+  if (asst.relistenTimer) { clearTimeout(asst.relistenTimer); asst.relistenTimer = 0; }
+  if (!barge) { asst.stopByUser = false; asst.pausedTts = false; }
+  // 手动点麦克风/刚打开面板时，正在朗读就先暂停（专心听你说）；续听（barge）时朗读中照听，不打断朗读
+  if (!barge && tts.active && tts.state === 'playing') { try { Android.ttsPause(); asst.pausedTts = true; } catch (e) {} }
+  if (ask.speaking) stopPlainSpeech();
+  asst.heard = false; asst.phase = 'starting'; asst.triedLegacy = false; asst.errCount = 0;
+  var avail = false;
+  try { if (Android.speechAvailable) avail = !!Android.speechAvailable(); } catch (e) {}
+  if (avail && Android.speechStart) {
+    asst.listening = true;
+    asstShowLive(asstTtsBarge() ? '正在听…（想说什么直接说，比如“停”“慢一点”）' : '正在听，请说…（说完自动执行，可以一直说；点 ■ 停）', 'live');
+    asstShowHint(ASST_HINT_DEF);
+    asstUpdateMicUI();
+    try { Android.speechStart('assistant'); }
+    catch (e) { asst.listening = false; asstUpdateMicUI(); asstShowLive('语音识别启动失败，可以直接打字', 'err'); }
+    return;
+  }
+  if (Android.startVoiceInput) {
+    // 没有应用内识别时退回系统识别界面（网页版也走这里）
+    asstShowLive('请在弹出的界面里说话…', 'live');
+    try { Android.startVoiceInput('请说一句话，比如：下一页、大声一点、读这一章、打开心经、妄念很多怎么办', 'assistant'); }
+    catch (e) { asstShowLive('语音识别启动失败，可以直接打字', 'err'); toast('语音识别启动失败，可以直接打字', 2200); }
+    return;
+  }
+  toast('当前环境不支持系统语音识别，可以直接打字，或用输入法的语音输入', 3000);
+  asstShowLive('点下面的输入框打字也可以', '');
+}
+function asstOnState(st) {
+  if (!st) return;
+  if (st === 'listening' || st === 'ready') {
+    asst.listening = true; asst.phase = 'ready';
+    if (!asst.heard) asstShowLive('正在听，请说…', 'live');
+  } else if (st === 'speaking') {
+    asst.listening = true; asst.phase = 'speaking';
+    if (!asst.heard) asstShowLive('在听…', 'live');
+  } else if (st === 'processing') {
+    asst.phase = 'processing'; asstShowLive('听懂了，马上执行…', 'live');
+  }
+  asstUpdateMicUI();
+}
+function asstOnPartial(text) {
+  if (!text || !asst.open) return;
+  asst.heard = true; asst.listening = true; asst.phase = 'heard';
+  asstShowLive(text, 'heard');
+  asstUpdateMicUI();
+}
+function asstErr(msg, code) {
+  toast(msg || '没听清，请再说一次', 2600);
+  asstShowLive('没听清', 'err');   // 先显示短句，下面按原因补提示
+  var live = $('asstLive'); if (live) live.textContent = msg || '没听清，请再说一次';
+  if (!asst.open) return;
+  if (code === 'NO_SERVICE') {
+    asstShowHint('本机缺少系统语音识别服务：可以点下面输入框打字，或用键盘上的语音输入');
+    if (window.Android && Android.startVoiceInput && !asst.triedLegacy) {
+      // 应用内识别不可用：自动退回系统语音识别界面再试一次
+      asst.triedLegacy = true;
+      try { Android.startVoiceInput('请说一句话，比如：下一页、大声一点、读这一章', 'assistant'); return; } catch (e) {}
+    }
+    return;
+  }
+  if (code === 'PERM' || code === 'EX' || code === 'AUDIO' || code === 'NO_SERVICE') {
+    asst.stopByUser = true;
+    asstShowHint('可以点下面输入框打字，或用键盘上的语音输入');
+    return;
+  }
+  // 等指令/等回答：没听清 / 超时 / 忙 / 网络抖动 → 自己接着听（只有手动点停或关面板才停）
+  if (code === 'NETWORK') { asstShowLive('网络不太好，等一下就继续听…', 'live'); asstScheduleRelisten(1500); return; }
+  if (asst.open && !asst.stopByUser) {
+    asst.errCount = (asst.errCount || 0) + 1;
+    asstShowLive(asstTtsBarge() ? '在听…' : '没听清，继续听…（直接再说一遍就行）', 'live');
+    asstScheduleRelisten(code === 'TIMEOUT' ? 120 : (code === 'BUSY' ? 600 : 260));
+    return;
+  }
+  asstShowLive('没听清。点麦克风再说，或直接打字', 'err');
+  if (asst.pausedTts) {
+    asst.pausedTts = false;
+    if (tts.active && tts.state === 'paused') { try { Android.ttsResume(); } catch (e) {} }
+  }
+}
+function asstOnVoiceResult(p) {
+  asst.listening = false; asst.phase = ''; asstUpdateMicUI();
+  if (!p.ok) {
+    if (p.cancelled) {
+      if (asst.pausedTts) { asst.pausedTts = false; if (tts.active && tts.state === 'paused') { try { Android.ttsResume(); } catch (e) {} } }
+      asstShowLive(asst.stopByUser ? '已暂停聆听，点麦克风继续说' : '已停止，点麦克风再说', '');
+      return;
+    }
+    asstErr(p.error || '没听清，请再说一次', p.code || '');
+    return;
+  }
+  var rs = p.results || [];
+  if (!rs.length) { asstErr('没听清，请再说一次', 'NO_MATCH'); return; }
+  asst.errCount = 0;
+  asstHandleHeard(rs);
+}
+function asstHandleHeard(rs) {
+  var raw = String(rs[0] || '').trim();
+  if (!raw) return;
+  asst.lastText = raw;
+  asstShowLive(raw, 'heard');
+  try { return assistantRun(raw, true, rs); }
+  catch (e) { toast('执行出错：' + (e && e.message || e), 2600); return null; }
+}
+function assistantSay() {
+  if (asst.listening) { asst.stopByUser = true; asstStopListen(); return; }
+  asst.stopByUser = false;
+  if ($('voiceSelModal').classList.contains('hidden')) openVoiceSel();
+  if (asst.tab !== 'say') asstShowTab('say');
+  asstStartListen();
+}
+function assistantRunInput() {
+  var v = ($('asstInput') && $('asstInput').value || '').trim();
+  if (!v) { toast('请先说一句话，或输入文字', 1400); return; }
+  if ($('asstInput')) $('asstInput').value = '';
+  assistantRun(v, false);
+}
+function assistantChip(text) { assistantRun(text, false); }
+// ====================== 如意：唤醒词 / 待命（用 App 时喊“如意”即可唤醒） ======================
+var appFg = true;
+var wake = { active: false, lastAt: 0, lastHit: '', retryAt: 0 };
+var PY_CHAR = null;
+function pyCharInit() {
+  if (PY_CHAR) return;
+  PY_CHAR = {};
+  var s = window.AX_PINYIN_STR || '', cur = '', buf = '';
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charAt(i);
+    if ((c >= 'a' && c <= 'z') || c === '/') { buf += c; continue; }
+    if (cur) PY_CHAR[cur] = '/' + buf + '/';
+    cur = c; buf = '';
+  }
+  if (cur) PY_CHAR[cur] = '/' + buf + '/';
+}
+function pyMatch(c, py) { pyCharInit(); var v = PY_CHAR[c]; return !!v && v.indexOf('/' + py + '/') >= 0; }
+// 唤醒词「如意」：语音识别常把同音字写成“如已 / 如一 / 如义 / 如艺…” → 第二字按读音认（ru + yi）；
+// 为免把“如一盘散沙”这类句子误当唤醒词：第二字不是“意”时，后面必须断开（标点/停顿）或紧接着又是“如意”。
+var WAKE_RU = '如茹儒孺入乳辱汝褥濡蠕洳溽缛蓐薷颥铷嚅';
+function wakeParse(raw) {
+  var s = String(raw == null ? '' : raw);
+  s = s.replace(/^[\s，,。.!！?？~～…、:：]+/, '');
+  s = s.replace(/([\u4e00-\u9fff])[\s]+(?=[\u4e00-\u9fff])/g, '$1');   // “如 意” → “如意”
+  for (var pass = 0; pass < 3; pass++) {
+    var s2 = s.replace(/^(?:你好|喂|嗨|哎|诶|嗯|那个)[\s，,。.!！?？~～…、:：]*/, '');
+    if (s2 === s) break; s = s2;
+  }
+  var i = 0, n = s.length, hits = 0;
+  for (var round = 0; round < 2; round++) {
+    if (i + 1 >= n) break;
+    var c1 = s.charAt(i), c2 = s.charAt(i + 1);
+    if (WAKE_RU.indexOf(c1) < 0 || !pyMatch(c2, 'yi')) break;
+    var strict = (c2 !== '意');
+    var k = i + 2;
+    var mSuf = s.slice(k).match(/^(?:呀|啊|哦|哪|呐|嘛|吧|在吗|在不在|在么|在嘛|你好|我在|我在呢|我来了|我在这里|我在的)/);
+    if (mSuf) k += mSuf[0].length;
+    var p = k; while (p < n && /[\s，,。.!！?？~～…、:：]/.test(s.charAt(p))) p++;
+    if (strict) {
+      var linked = (p + 1 < n && WAKE_RU.indexOf(s.charAt(p)) >= 0 && pyMatch(s.charAt(p + 1), 'yi'));
+      if (p === k && !linked) break;   // 同音字后面紧接别的字 → 不是叫“如意”
+    }
+    hits++; i = p;
+    if (strict) break;   // 同音变体只认一遍，后面直接当指令
+  }
+  if (!hits) return null;
+  return { rest: s.slice(i).replace(/^[\s，,。.!！?？~～…、:：]+/, '').trim(), hits: hits };
+}
+function stripWakeWord(s) {
+  var wp = wakeParse(s);
+  return wp ? wp.rest : String(s == null ? '' : s);
+}
+function wakeOnly(raw) {
+  var wp = wakeParse(raw);
+  return !!wp && !wp.rest;
+}
+function syncWakeGuard() {
+  // 朗读期间让原生开一个“麦克风类型”的前台服务：Android 11+ 只有前台服务/前台 App 才能用麦克风，
+  // 否则息屏朗读时喊“如意”系统根本不让收音。停读且回到 App 后收起（长期在线另算）。
+  try {
+    if (!window.Android || !Android.wakeGuard) return;
+    var want = !!((tts.active || (!appFg && asst.readGuard)) && S && S.wakeOn !== false);
+    if (asst._guard === want) return;
+    asst._guard = want;
+    Android.wakeGuard(want);
+  } catch (e) {}
+}
+function wakeWant() {
+  if (!window.Android || !Android.speechStart) return false;
+  if (!S || S.wakeOn === false) return false;
+  if (asst.open || asst.listening) return false;
+  if (vselListen && vselListen.active) return false;
+  if (ask.speaking) return false;   // 助手正在念回话：等念完再待命，免得把自己的声音当成指令
+  if (Date.now() < (wake.retryAt || 0)) return false;
+  if (!(appFg || (S && S.anOnline) || tts.active || asst.readGuard)) return false;
+  try { if (Android.hasMicPerm && !Android.hasMicPerm()) return false; } catch (e) {}
+  var avail = false;
+  try { if (Android.speechAvailable) avail = !!Android.speechAvailable(); } catch (e) {}
+  return !!avail;
+}
+function syncWake() {
+  if (!S) return;
+  var want = false;
+  try { want = wakeWant(); } catch (e) { want = false; }
+  if (want && !wake.active) {
+    var already = false;
+    try { if (Android.speechActive) already = !!Android.speechActive(); } catch (e) {}
+    wake.active = true; wake.lastAt = Date.now();
+    if (!already) { try { Android.speechStart('wake'); } catch (e) { wake.active = false; } }
+  } else if (!want && wake.active) {
+    wake.active = false;
+    try { if (Android.speechCancel) Android.speechCancel(); } catch (e) {}
+  }
+}
+function wakeTick() {
+  // 看门狗：待命“该听却没在听”（识别服务中途退出、权限刚给、系统掐了一次…）→ 自动重新开始
+  if (!S) return;
+  if (!wake.active) { try { if (wakeWant()) syncWake(); } catch (e) {} return; }
+  var want = false; try { want = wakeWant(); } catch (e) {}
+  if (!want) return;   // 面板打开/没权限/暂停期：交给各自的 syncWake 处理
+  var alive = true;
+  try { if (Android.speechActive) alive = !!Android.speechActive(); } catch (e) {}
+  if (!alive && Date.now() - wake.lastAt > 1800) { wake.active = false; syncWake(); }
+}
+function onWakeResult(p) {
+  if (!p || !p.ok) {
+    // 待命识别报错（没权限 / 本机没有识别服务 / 启动失败）：清掉 active，稍后自动再试
+    wake.active = false;
+    var code = (p && p.code) || '';
+    wake.retryAt = Date.now() + (code === 'NO_SERVICE' ? 20000 : 2500);
+    try { if (Android.speechCancel) Android.speechCancel(); } catch (e) {}
+    return;
+  }
+  var rs = p.results || [], hit = null, i;
+  for (i = 0; i < rs.length; i++) {
+    var raw = String(rs[i] || '').trim();
+    var wp = wakeParse(toSimp(raw));
+    if (wp) { hit = { raw: raw, rest: wp.rest }; break; }
+  }
+  if (!hit) return;   // 不是喊如意：原生层会接着待命聆听
+  wake.active = false; wake.lastHit = hit.raw;
+  try { if (Android.speechCancel) Android.speechCancel(); } catch (e) {}
+  if (ask.speaking) stopPlainSpeech();
+  if (tts.active && tts.state === 'playing') { try { Android.ttsPause(); asst.pausedTts = true; } catch (e) {} }
+  openVoiceSel();            // 打开面板（不自动另起一路听，下面统一处理）
+  asstShowTab('say');
+  asst.open = true;
+  var rest = String(hit.rest || '').trim();
+  if (rest) {
+    asstShowLive(rest, 'heard');
+    asst.lastText = rest;
+    try { assistantRun(rest, true, [rest]); }
+    catch (e) { toast('执行出错：' + (e && e.message || e), 2600); }
+    return;
+  }
+  // 只喊了“如意”：应一声“如意在，请说”，说完立刻听指令
+  var ACK = '如意在，请说';
+  asst.lastRaw = '如意'; asst.lastReply = ACK; asst.lastRes = { keep: true };
+  asstRenderLast('如意', ACK, { keep: true });
+  asstShowLive(ACK + '…', 'live');
+  asst.listening = false; asst.phase = ''; asstUpdateMicUI();
+  asst.wakeListenPending = true; asst.nativeAckPending = false;
+  var spoke = false;
+  if (window.Android && Android.ackAndListen) {
+    // 原生：应一声“如意在，请说”，念完自己接着听指令（息屏时 JS 定时器会被节流，不能靠网页衔接）
+    try { Android.ackAndListen(ACK, S.ttsRate); spoke = true; asst.nativeAckPending = true; } catch (e) { asst.nativeAckPending = false; }
+  }
+  if (!spoke && window.Android && Android.speakPlain) { try { Android.speakPlain(ACK, S.ttsRate); spoke = true; } catch (e) {} }
+  if (!spoke) { asst.wakeListenPending = false; asstStartListen(); }
+  else setTimeout(function () {
+    // 兜底：万一本机 TTS 没有回调“说完”，3.5 秒后也自动开始听指令
+    if (asst.wakeListenPending && !asst.nativeAckPending && asst.open && asst.tab === 'say' && !asst.listening) { asst.wakeListenPending = false; asstStartListen(); }
+  }, 3500);
+}
+function setAnWake(on) {
+  S.wakeOn = !!on; persist(); syncAnUI();
+  if (on) wake.retryAt = 0; else asst.readGuard = false;
+  syncWakeGuard();
+  syncWake();
+  toast(on ? '已开启：用 App 时喊“如意”就能唤醒' : '已关闭“如意”唤醒（可在设置里随时再开）', 2200);
+}
+function toggleAnOnline() {
+  var want = !S.anOnline;
+  if (want) {
+    var hasP = true;
+    try { if (window.Android && Android.hasMicPerm) hasP = !!Android.hasMicPerm(); } catch (e) {}
+    if (!hasP) { toast('还没有麦克风权限：请先点一次语音助手麦克风并允许录音，再来开启长期在线', 3000); return; }
+  }
+  S.anOnline = want;
+  if (S.anOnline && S.wakeOn === false) S.wakeOn = true;
+  persist();
+  if (window.Android && Android.anOnline) { try { Android.anOnline(!!S.anOnline); } catch (e) {} }
+  if (S.anOnline) wake.retryAt = 0;
+  syncAnUI(); syncWake();
+  if (S.anOnline) toast('如意长期在线：已开启（退出 App、息屏也会待命；通知栏常驻「如意待命中」，会更耗电）', 3000);
+  else toast('已关闭如意长期在线（只在用 App 时待命）', 2200);
+}
+function syncAnUI() {
+  if (!S) return;
+  var on = S.wakeOn !== false, onl = !!S.anOnline;
+  var b1 = $('wakeOnBtn'), b2 = $('wakeOffBtn'), b3 = $('anOnlineBtn');
+  if (b1) b1.classList.toggle('active', on);
+  if (b2) b2.classList.toggle('active', !on);
+  if (b3) { b3.classList.toggle('active', onl); b3.textContent = '如意长期在线（息屏/后台也待命）：' + (onl ? '开' : '关'); }
+}
+
+function cnNum(s) {
+  s = String(s || '').trim(); if (!s) return NaN;
+  if (/^\d+$/.test(s)) return parseInt(s, 10);
+  var map = { '零': 0, '〇': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+  var total = 0, num = 0, seen = false;
+  for (var i = 0; i < s.length; i++) {
+    var ch = s.charAt(i);
+    if (map[ch] !== undefined) { num = map[ch]; seen = true; }
+    else if (ch === '十') { total += (num || 1) * 10; num = 0; seen = true; }
+    else if (ch === '百') { total += (num || 1) * 100; num = 0; seen = true; }
+    else if (ch === '半') { total += 0.5; seen = true; }
+    else return NaN;
+  }
+  return seen ? total + num : NaN;
+}
+function parseSleepMinutes(t) {
+  if (!/(停|暂停|关闭|定时)/.test(t) && !/^(听|读|念|放|播|诵)/.test(t)) return 0;
+  if (!/(分钟|分|小时|钟头)/.test(t)) return 0;
+  var m = String(t).match(/([0-9一二两三四五六七八九十百]+)?\s*(半)?\s*个?\s*(半)?\s*(分钟|分|小时|钟头)/);
+  if (!m) return 0;
+  var n = m[1] ? cnNum(m[1]) : 0; if (isNaN(n)) n = 0;
+  if (m[2]) n += 0.5;           // 半小时
+  if (m[3]) n += 0.5;           // 一个半小时
+  if (!n) return 0;
+  if (m[4] === '小时' || m[4] === '钟头') n *= 60;
+  return Math.round(n);
+}
+function parseVoiceTags(raw) {
+  var tags = [], s = String(raw || ''), out = s;
+  var re = /(?:标签|标记|归类)(?:是|为|叫|写成|设为)?[：:，,\s]*([^\s，,。；;]+)/g, m;
+  while ((m = re.exec(s))) {
+    var parts = m[1].split(/[、\/]+/);
+    for (var i = 0; i < parts.length; i++) { var x = parts[i].replace(/[。.]+$/, '').trim(); if (x && tags.indexOf(x) < 0) tags.push(x); }
+    out = out.replace(m[0], ' ');
+  }
+  return { tags: tags, rest: out };
+}
+function assistantQuote() {
+  if (!cur.book || !cur.ready) return null;
+  if (sel && sel.custom) return { start: sel.start, end: sel.end, text: sel.text, chapter: cur.chapter, from: 'sel' };
+  if (tts.active && tts.curRange) {
+    var s0 = tts.curRange.start, e0 = tts.curRange.end;
+    return { start: s0, end: e0, text: textBetween(s0, e0), chapter: cur.chapter, from: 'tts' };
+  }
+  var off = cur.anchor || 0, blk = locateBlock(off, false);
+  if (!blk) return null;
+  var bs = blk.s, txt = blk.x;
+  var m = txt.match(/^[^。！？!?；;\n]{4,}[。！？!?；;]?/);
+  var qtxt = m ? m[0] : txt.slice(0, 60);
+  return { start: bs, end: bs + qtxt.length, text: qtxt, chapter: cur.chapter, from: 'page' };
+}
+function assistantNote(raw) {
+  if (!cur.book || !cur.ready || $('reader').classList.contains('hidden')) { toast('请先打开一本书，选中要记的那段话', 2200); return; }
+  var pt = parseVoiceTags(raw), tags = pt.tags;
+  var s = pt.rest.replace(/\s+/g, ' ').trim();
+  var body = s.replace(/^(请|帮我|给我)?(写一条笔记|写个笔记|写点笔记|写笔记|记笔记|记录一下|记录下来|记一下|记下来|记下|记到笔记里?|加入笔记|收藏这段(话)?|把这段(话)?记下来|把这一段记下来|把这段(话)?记下|把这句话记下来|记住这段(话)?)[：:，,。.\s]*/, '');
+  body = body.replace(/^[：:，,。.\s]+|[，,。.\s]+$/g, '').trim();
+  var q = assistantQuote();
+  if (!q) { toast('请先打开一本书', 1800); return; }
+  if (!body && !tags.length) tags = ['重点'];
+  addAnnotation({ chapter: q.chapter, start: q.start, end: q.end, text: q.text, type: 'hl', color: S.selColor || 'yellow', note: body, tags: tags });
+  clearSelectionOnly();
+  var msg = '已记到笔记';
+  if (tags.length) msg += '（标签：' + tags.join('、') + '）';
+  if (!body) msg += q.from === 'page' ? ' · 摘录当前页开头' : (q.from === 'tts' ? ' · 摘录正在读的这句' : '');
+  toast(msg, 2500);
+}
+function assistantDiary(raw) {
+  var q = assistantQuote();
+  if (!q) { toast('请先打开一本书或选中一段话', 2000); return; }
+  var t = String(raw || '');
+  openDiaryModal({ text: q.text, bookId: cur.bookId, chapter: q.chapter });
+  clearSelectionOnly();
+  var maps = [['暖杏', 'plum'], ['青岚', 'lotus'], ['暖金', 'goldband'], ['朱砂', 'redbar'], ['侧栏', 'redbar'], ['素白', 'clean'], ['顶栏', 'topbar'], ['墨绿', 'topbar']], used = '';
+  for (var i = 0; i < maps.length; i++) if (t.indexOf(maps[i][0]) >= 0) { diaryTpl(maps[i][1]); used = DIARY_TPL[maps[i][1]].name; break; }
+  if (/竖版|竖屏|9[:：比]16/.test(t)) diarySize('9:16');
+  else if (/横版|3[:：比]4/.test(t)) diarySize('3:4');
+  if (/大字|字大一点/.test(t)) diarySet('scale', clamp(diary.scale + 10, 70, 140));
+  toast('已按这段话生成日签' + (used ? ' · ' + used : ''), 2000);
+}
+
+// ---------- 指令识别：先“听懂”再执行（容错：语气词、标点、同音字、“把”字句、长句） ----------
+// ====================== 语音复制：全篇 / 指定篇 / 篇内小节 ======================
+function copyChapterBody(c, visibleOnly) {
+  // 当前篇按当前显示的文字复制（如杂阿含经折叠时只含原文）；别的篇取整篇文字
+  var title = c.title || '', parts = [];
+  if (visibleOnly && cur.book && c === cur.book.chapters[cur.chapter]) {
+    var lastE = cur.blocks.length ? cur.blocks[cur.blocks.length - 1].e : 0;
+    return { title: title, body: textBetween(0, lastE) };
+  }
+  (c._blocks || []).forEach(function (bl) { if (bl.x && bl.t !== 'fold') parts.push(bl.x); });
+  return { title: title, body: parts.join('\n') };
+}
+function chapterRangeText(c, sIdx, eIdx) {
+  var bs = c._blocks || c.blocks || [], parts = [];
+  for (var i = sIdx; i < eIdx && i < bs.length; i++) { var bl = bs[i]; if (bl.x && bl.t !== 'fold') parts.push(bl.x); }
+  return parts.join('\n');
+}
+function chapterSectionsOf(c) {
+  // 按篇内小标题切小节：有 h2 就以 h2 为“大节”（内可含 h3 小组），没有 h2 就按 h3
+  var bs = c._blocks || c.blocks || [], hs = [], out = { top: null, secs: [], subs: [] };
+  bs.forEach(function (bl, i) { if (bl.t === 'h2' || bl.t === 'h3') hs.push({ i: i, t: bl.t, x: String(bl.x || '') }); });
+  if (!hs.length) return out;
+  out.top = hs.some(function (h) { return h.t === 'h2'; }) ? 'h2' : 'h3';
+  for (var k = 0; k < hs.length; k++) {
+    var h = hs[k], end = bs.length, q;
+    for (q = k + 1; q < hs.length; q++) { if (out.top === 'h2') { if (hs[q].t === 'h2') { end = hs[q].i; break; } } else { end = hs[q].i; break; } }
+    out.secs.push({ title: h.x, s: h.i, e: end, idx: out.secs.length + 1, level: out.top });
+    if (out.top === 'h2' && h.t === 'h3') {
+      var end3 = (k + 1 < hs.length) ? hs[k + 1].i : bs.length;
+      out.subs.push({ title: h.x, s: h.i, e: end3, idx: out.subs.length + 1, level: 'h3' });
+    }
+  }
+  return out;
+}
+function chTitleNorm(t) { return String(t || '').replace(ASST_PUNCT, ''); }
+function secNorm2(s) {
+  // 去掉开头序号再比较：“一、安祥是什么？” / “(一) 安祥是法的现量” → 只留标题文字
+  return chTitleNorm(s).replace(/^第?[0-9一二三四五六七八九十百]+[、.．]?/, '').replace(/^[0-9一二三四五六七八九十百]+(?=[\u4e00-\u9fff])/, '');
+}
+function asstBookByExactName(name) {
+  var clean = String(name || '').replace(/[《》「」『』\s]/g, '');
+  var aliases = buildBookAliases();
+  for (var i = 0; i < aliases.length; i++) { if (aliases[i].a === clean) return aliases[i].id; }
+  return null;
+}
+function asstStripBookPrefix(name) {
+  var clean = String(name || '').replace(/[《》「」『』\s]/g, '');
+  var aliases = buildBookAliases(), i;
+  for (i = 0; i < aliases.length; i++) {
+    var a = aliases[i].a;
+    if (a.length >= 2 && clean.indexOf(a) === 0 && clean.length > a.length + 1) return { bookId: aliases[i].id, rest: clean.slice(a.length).replace(/^(?:里面|里边|里头|里的|中的|里|中|内|的|之|·|、|，|,|\s)+/, '') };
+  }
+  return { bookId: null, rest: clean };
+}
+function findChapterForCopy(name, preferClassic) {
+  var pre = asstStripBookPrefix(name || '');
+  var qraw = String(pre.rest || '').replace(/^[《》「」『』\s]+|[《》「」『』\s]+$/g, '');
+  // “第 28 篇 / 第 28 章”先记下，别把末尾的“篇/章”当限定词削掉
+  var mo0 = qraw.match(/^第?([0-9一二两三四五六七八九十百零〇]+)(?:篇|章|品|经|课|则)$/);
+  var q = qraw.replace(/(?:的)?(?:这一?篇|这一?章|这一?品|一整篇|整篇|全篇|全文|文章|篇|章|品)$/g, '').trim();
+  if (!q && !mo0) return { ok: false, reply: '没听清要复制哪一篇，可以说“复制第 8 篇”或“复制冬令进补全篇”' };
+  // 书名就是篇名 / 整本书只有一篇（如《心经》）
+  if (!pre.bookId) {
+    var exactBook = asstBookByExactName(q);
+    if (exactBook) {
+      var eb; try { eb = getBook(exactBook); } catch (e) { eb = null; }
+      if (eb) {
+        if (eb.chapters.length === 1) return { ok: true, bookId: exactBook, ch: 0, c: eb.chapters[0] };
+        return { ok: false, reply: '《' + eb.title + '》一共 ' + eb.chapters.length + ' 篇，请说篇名或第几篇，比如“复制' + eb.title + '第一篇”' };
+      }
+    }
+  }
+  // 第 N 篇 / 第 N 章 / 第 N 品
+  var mo = mo0 || q.match(/^第?([0-9一二两三四五六七八九十百零〇]+)(?:篇|章|品|经|课|则)$/);
+  if (mo) {
+    var num = cnNum(mo[1]);
+    if (!(num >= 1)) return { ok: false, reply: '没听清第几篇' };
+    var bid = pre.bookId || cur.bookId || (agent.lastTarget && agent.lastTarget.bookId), bb;
+    try { bb = getBook(bid); } catch (e) { bb = null; }
+    if (!bb) return { ok: false, reply: '请先打开一本书，再说第几篇' };
+    if (num > bb.chapters.length) return { ok: false, reply: '《' + bb.title + '》一共 ' + bb.chapters.length + ' 篇' };
+    return { ok: true, bookId: bid, ch: num - 1, c: bb.chapters[num - 1] };
+  }
+  var nq = chTitleNorm(q), nq2 = secNorm2(q);
+  if (nq.length < 2) return { ok: false, reply: '没听清要复制哪一篇，可以说“复制第 8 篇”或“复制冬令进补全篇”' };
+  var ids = [];
+  if (pre.bookId) ids.push(pre.bookId); else catalog.forEach(function (b) { ids.push(b.id); });
+  if (cur.bookId && ids.indexOf(cur.bookId) > 0) { ids.splice(ids.indexOf(cur.bookId), 1); ids.unshift(cur.bookId); }
+  var hits = [], i, k;
+  for (i = 0; i < ids.length; i++) {
+    var id = ids[i], b; try { b = getBook(id); } catch (e) { continue; }
+    var chs = b.chapters;
+    for (k = 0; k < chs.length; k++) {
+      var t1 = chTitleNorm(chs[k].title), t2 = secNorm2(chs[k].title);
+      if (t1 === nq || (nq2 && t2 && t2 === nq2 && nq2.length >= 2)) hits.push({ bookId: id, ch: k, c: chs[k], exact: true });
+      else if (t1.indexOf(nq) >= 0 || (nq2 && nq2.length >= 2 && t2 && t2.indexOf(nq2) >= 0)) hits.push({ bookId: id, ch: k, c: chs[k], exact: false });
+    }
+    if (!preferClassic && hits.some(function (h) { return h.exact; })) break;   // 当前书有精确命中就不再往后找（语音读篇要全书找齐，好挑经论原典）
+  }
+  if (!hits.length) {
+    // 字面没找到 → 按读音找（如“复制一拳全文”→ 义犬；同音多篇且分不出高下时列出来让用户选）
+    var pyh = agentPyHits(q, pre.bookId);
+    if (pyh.length) {
+      var p0 = pyh[0];
+      if (pyh.length > 1 && (p0.score - pyh[1].score) < 0.05) {
+        var pn = pyh.slice(0, 3).map(function (h) { return '《' + h.title + '》'; }).join('、');
+        return { ok: false, reply: '听音有好几篇：' + pn + '，请说第几篇或说全名' };
+      }
+      var pgb; try { pgb = getBook(p0.bookId); } catch (e) { pgb = null; }
+      if (pgb && pgb.chapters[p0.ch]) return { ok: true, bookId: p0.bookId, ch: p0.ch, c: pgb.chapters[p0.ch] };
+    }
+    return { ok: false, reply: '没找到「' + q + '」这一篇：可以说“复制第 8 篇”，或带上书名，比如“复制观潮随笔 冬令进补全篇”' };
+  }
+  if (preferClassic && hits.length > 1) {
+    // 语音“读读X”：同名的篇有好几处时，优先经论原典（如“证道歌”→《正法心传》的《永嘉证道歌》，而不是《观潮随笔》里的同名随笔）
+    var CLSBOOK = { zhengfa: 1, xinyao: 1, tanjing: 1, jingang: 1, xinjing: 1, dabeizhou: 1 };
+    var sc = function (h) { var t = chTitleNorm(h.c.title); return (CLSBOOK[h.bookId] ? 2 : 0) + (t.slice(-nq.length) === nq ? 1 : 0) + (h.exact ? 0.5 : 0); };
+    hits = hits.slice().sort(function (a, b) { return sc(b) - sc(a); });
+    return { ok: true, bookId: hits[0].bookId, ch: hits[0].ch, c: hits[0].c };
+  }
+  var ex = hits.filter(function (h) { return h.exact; });
+  if (ex.length === 1) return { ok: true, bookId: ex[0].bookId, ch: ex[0].ch, c: ex[0].c };
+  if (ex.length > 1) hits = ex;
+  var uniq = [], seen = {};
+  hits.forEach(function (h) { var key = h.bookId + '|' + h.c.title; if (!seen[key]) { seen[key] = 1; uniq.push(h); } });
+  if (uniq.length === 1) return { ok: true, bookId: uniq[0].bookId, ch: uniq[0].ch, c: uniq[0].c };
+  var names = uniq.slice(0, 3).map(function (h) { return '《' + h.c.title + '》'; }).join('、');
+  return { ok: false, reply: '找到好几篇对得上的：' + names + '，请说得更具体些（比如“复制第几篇”或说全名）' };
+}
+function parseAsstCopy(t) {
+  // 识别“复制全篇 / 复制冬令进补全篇 / 冬令进补全文 / 复制第 8 篇 / 复制第一节 / 复制《安祥是什么》这一节”
+  var hasCopy = /(复制|拷贝|抄写|抄一遍|抄下来)/.test(t);
+  if (!hasCopy) {
+    if (!/(全篇|全文)$/.test(t) || /^(读|念|朗读|播放|听|看|打开|找|搜|查)/.test(t)) return null;
+  }
+  var s = t.replace(/^(?:把|将)/, '');
+  var m = s.match(/^(?:复制|拷贝|抄写|抄下来|抄一遍)(.*)$/);
+  var obj;
+  if (m) obj = m[1];
+  else if (!hasCopy) obj = s;
+  else {
+    var m2 = s.match(/^(.*?)(?:复制|拷贝|抄写|抄下来|抄一遍)(?:下来|一遍|一下)?$/);
+    if (!m2) return null;
+    obj = m2[1];
+  }
+  obj = String(obj || '').trim();
+  // 起始客套：“复制一下义犬全文”“把义犬那篇复制下来”
+  obj = obj.replace(/^(?:一下|一遍|一份|这个|那个|这篇|那篇|这篇文章|那篇文章|这(?:一)?篇|那(?:一)?篇|这(?:一)?章|那(?:一)?章)+/, '').trim();
+  if (!obj) return null;
+  // 末尾限定词：全篇 / 全文 / 这一篇 / 那篇 …
+  var mq = obj.match(/^(.*?)(?:的)?(全篇|全文|整篇|一整篇|这一篇全文|这一篇|这篇|那(?:一)?篇|这一章|这章|那一?章|整章|全章|全品|整个篇|全部内容|全部文字|这一篇文章|这篇文章|那(?:一)?篇文章|整篇全文)$/);
+  if (mq) obj = mq[1].trim(); else obj = obj.replace(/(?:的)?(?:下来|一遍|一下|吧|了)+$/g, '').trim();
+  obj = obj.replace(/^[《》「」『』\s]+|[《》「」『』\s]+$/g, '').trim();
+  // 当前这一篇全篇
+  if (!obj || /^(?:这一?篇|本篇|当前篇|当前这一篇|当前|这一?章|本章|这一本|整篇|整章|全章|全篇|全文|全部|全部内容|全部文字)$/.test(obj)) return { kind: 'copy_chapter' };
+  // “把这段/这句/这个复制下来”不是整篇复制，交给后面的选段/未知处理
+  if (/^(?:这|那|它|此)(?:段|句|段话|句话|一句|一段|个|里|儿|部分|些|截)$/.test(obj)) return null;
+  // 小节：第 N 节 / 第 N 段
+  var mN = obj.match(/^第?([0-9一二两三四五六七八九十百零〇]+)(?:个小?节|小节|节|段)$/);
+  if (mN) { var sn = cnNum(mN[1]); if (sn >= 1) return { kind: 'copy_section', n: sn }; }
+  var mSN = obj.match(/^(.+?)(?:这一?个小?节|这一?节|个小?节|小节|这一?段|这段)$/);
+  if (mSN && mSN[1].trim().length >= 1) return { kind: 'copy_section', name: mSN[1].trim() };
+  // 指定某一篇：第 N 篇 / 第 N 章 / 第 N 品
+  var mC = obj.match(/^第?([0-9一二两三四五六七八九十百零〇]+)(?:篇|章|品|经|课|则)$/);
+  if (mC) { var cn2 = cnNum(mC[1]); if (cn2 >= 1) return { kind: 'copy_named', n: cn2 }; }
+  if (obj.length < 2) return null;
+  return { kind: 'copy_named', name: obj };
+}
+
+// ====================== 如意小 Agent：上下文记忆 / 复合指令 / 澄清确认 / 智能兜底 ======================
+// 思路：语音指令不再只认“整句台词”，而是 意图 + 实体（书名/篇名/数字，按读音容错）+ 上下文 + 可拆分的多步 + 不确定就问。
+var AGENT_ACT_RE = /^(播放原音|读给我听|读一读|读一下|读读|朗读|诵读|阅读|打开|翻开|跳到|跳转到|翻到|翻出|切到|切换到|转到|进入|念一念|念一遍|念一下|念念|聆听|听一听|听一下|听听|看看|放一遍|放一下|播放|念|诵|读|看|听|放)/;
+var AGENT_CLSBOOK = { zhengfa: 1, xinyao: 1, tanjing: 1, jingang: 1, xinjing: 1, dabeizhou: 1 };
+var agent = { pending: null, lastTarget: null, lastKind: '', lastRaw: '', lastReply: '', hist: [] };
+var AGENT_TITLES = null;
+function pyOfChar(c) { pyCharInit(); var v = PY_CHAR[c]; if (!v) return ''; return v.split('/')[1] || ''; }
+function pySeqOf(s) { s = String(s || ''); var out = []; for (var i = 0; i < s.length; i++) out.push(pyOfChar(s.charAt(i))); return out; }
+function agentPyScore(qpy, tpy) {
+  // 提问读音在篇名里“连着一整段”的对得上的比例（0–1）：如“正道歌”对上“永嘉证道歌”
+  if (!qpy || !tpy || !qpy.length || tpy.length < qpy.length) return 0;
+  var L = qpy.length, mx = 0;
+  for (var s = 0; s <= tpy.length - L; s++) {
+    var cnt = 0;
+    for (var k = 0; k < L; k++) if (qpy[k] && tpy[s + k] === qpy[k]) cnt++;
+    if (cnt > mx) mx = cnt;
+  }
+  return mx / L;
+}
+function agentTitlesInit() {
+  if (AGENT_TITLES) return;
+  AGENT_TITLES = [];
+  catalog.forEach(function (b) {
+    var bk; try { bk = getBook(b.id); } catch (e) { return; }
+    (bk.chapters || []).forEach(function (c, i) {
+      var n = chTitleNorm(c.title); if (!n) return;
+      AGENT_TITLES.push({ bookId: b.id, book: b.title, ch: i, title: c.title, n: n, py: pySeqOf(n) });
+    });
+  });
+}
+function agentFindChapters(name, onlyBookId) {
+  // 按字面对书名/篇名找篇（全书/指定书），给出打分：精确 1.0、篇名以它结尾 0.9、包含 0.8；经论原典 +0.6
+  var q = String(name || '').replace(/[《》「」『』\s]/g, '');
+  q = q.replace(/(?:的)?(?:这一?篇|这一?章|这一?品|一整篇|整篇|全篇|全文|文章|篇|章|品)$/g, '').trim();
+  var nq = chTitleNorm(q), nq2 = secNorm2(q);
+  if (nq.length < 2) return [];
+  var out = [];
+  catalog.forEach(function (b) {
+    if (onlyBookId && b.id !== onlyBookId) return;
+    var bk; try { bk = getBook(b.id); } catch (e) { return; }
+    (bk.chapters || []).forEach(function (c, k) {
+      var t1 = chTitleNorm(c.title), t2 = secNorm2(c.title), sc = 0;
+      if (t1 === nq || (nq2 && t2 && t2 === nq2 && nq2.length >= 2)) sc = 1;
+      else if (nq.length <= t1.length && t1.slice(-nq.length) === nq) sc = 0.9;
+      else if (t1.indexOf(nq) >= 0) sc = 0.8;
+      else if (nq2.length >= 2 && t2 && t2.indexOf(nq2) >= 0) sc = 0.75;
+      if (sc > 0) { if (AGENT_CLSBOOK[b.id]) sc += 0.6; out.push({ bookId: b.id, book: b.title, ch: k, title: c.title, score: sc }); }
+    });
+  });
+  out.sort(function (a, b) { return b.score - a.score; });
+  return out;
+}
+function agentPyHits(q, onlyBookId) {
+  // 按读音找篇（同音/近音：一拳→义犬、永佳证道歌→永嘉证道歌…）：两字全同音 1.0，滑动相似 0.8+ → 0.6–0.9；经论原典 +0.06
+  var nq = chTitleNorm(q); if (nq.length < 2) return [];
+  var qpy = pySeqOf(nq); if (qpy.length < 2) return [];
+  agentTitlesInit();
+  var out = [];
+  for (var i = 0; i < AGENT_TITLES.length; i++) {
+    var it = AGENT_TITLES[i]; if (onlyBookId && it.bookId !== onlyBookId) continue;
+    var tpy = it.py; if (!tpy || tpy.length < 2) continue;
+    var sc = 0;
+    if (tpy.length === qpy.length) {
+      var eq = true;
+      for (var k = 0; k < qpy.length; k++) { if (!qpy[k] || qpy[k] !== tpy[k]) { eq = false; break; } }
+      if (eq) sc = 1.0;
+    }
+    if (!sc) { var r = agentPyScore(qpy, tpy); if (r >= 0.8) sc = 0.6 + r * 0.3; }
+    if (!sc) continue;
+    if (AGENT_CLSBOOK[it.bookId]) sc += 0.06;
+    out.push({ bookId: it.bookId, book: it.book, ch: it.ch, title: it.title, score: sc });
+  }
+  out.sort(function (a, b) { return b.score - a.score; });
+  return out;
+}
+function agentTitleSuggest(q) {
+  // 听错了字也能猜：按读音在全书篇名里找最像的（“永佳证道歌”“六阻坛经”…）
+  var qq = String(q || '').replace(/[《》「」『』\s]/g, '').replace(AGENT_ACT_RE, '')
+    .replace(/^(?:一下|一遍|这(?:一)?(?:篇|章|品|本)?)/, '').replace(/(这本书|这一章|这一篇|全篇|全文|原文|原音|吧)+$/g, '');
+  var nq = chTitleNorm(qq); if (nq.length < 2 || nq.length > 14) return null;
+  var qpy = pySeqOf(nq); if (qpy.length < 2) return null;
+  agentTitlesInit();
+  var best = null, bs = 0;
+  for (var i = 0; i < AGENT_TITLES.length; i++) {
+    var it = AGENT_TITLES[i], sc = 0;
+    if (it.n.indexOf(nq) >= 0) sc = 0.98;
+    else if (it.n.length >= 2 && it.n.length <= nq.length && nq.indexOf(it.n) >= 0) sc = 0.9;
+    else { var r = agentPyScore(qpy, it.py); if (r >= 0.75) sc = 0.7 + r * 0.2; }
+    if (sc > 0 && AGENT_CLSBOOK[it.bookId]) sc += 0.03;
+    if (sc > bs) { bs = sc; best = it; }
+  }
+  return (best && bs >= 0.86) ? best : null;
+}
+function agentSplit(t) {
+  // 复合指令拆分：“读读心经，然后慢一点，三十分钟后停” → 三步；纯书名里带逗号/“之后”的不拆（先整体能认就不拆）
+  var s = String(t || '').trim(); if (!s) return [];
+  var rawParts = s.split(/(?:然后|接着|再然后|随后|之后|同时|另外|并且|而且|顺便|最后|再帮我|再给我|再帮我把|再把|再去)/);
+  var segs = [];
+  rawParts.forEach(function (p) {
+    p = p.trim(); if (!p) return;
+    var subs = p.split(/[，,。；;！!]+/).map(function (x) { return x.trim(); }).filter(function (x) { return !!x; });
+    var i = 0;
+    while (i < subs.length) {
+      var joined = subs[i], k = i;
+      if (!agentQuickMatch(joined)) {
+        while (k + 1 < subs.length) {
+          var tryJ = joined + subs[k + 1];
+          if (agentQuickMatch(tryJ)) { joined = tryJ; k++; break; }
+          if (tryJ.length > 22) break;
+          joined = tryJ; k++;
+        }
+      }
+      segs.push(joined); i = k + 1;
+    }
+  });
+  segs = segs.filter(function (x) { return asstClean(x).length > 0; });
+  // 至少两步里得有一步真能执行，否则按单句处理（避免把正常长句拆碎）
+  if (segs.length > 1) {
+    var ok = 0;
+    for (var j = 0; j < segs.length; j++) if (agentQuickMatch(segs[j]) || agentTitleSuggest(segs[j])) ok++;
+    if (!ok) return [s];
+  }
+  return segs.length ? segs : [s];
+}
+function agentQuickMatch(seg) {
+  var c = asstClean(seg); if (!c) return false;
+  try { return !!assistantMatch(c, seg); } catch (e) { return false; }
+}
+function agentBookLabel(m) {
+  var t = ''; try { t = bookTitle(m.id); } catch (e) {}
+  var ct = ''; if (m.ch != null) { try { ct = (getBook(m.id).chapters[m.ch] || {}).title || ''; } catch (e) {} }
+  var l = '《' + t + '》' + (ct ? ' · ' + ct : '');
+  return (m.wantAudio && AUDIO_BOOKS[m.id] ? '播放原音：' : (m.wantRead ? '开始朗读：' : '已打开：')) + l;
+}
+function agentSuggestAct(t, raw) {
+  // 没对上任何指令时：按读音猜一个最像的篇名，问一句“你是想读《X》吗？”——说“对”就开始
+  if (!t) return null;
+  var sg = agentTitleSuggest(t);
+  if (!sg) return null;
+  var openOnly = /^(打开|翻开|看看|看)/.test(t) && !/(读|念|诵|听)/.test(t);
+  var act = { kind: 'book', m: { id: sg.bookId, act: openOnly ? '打开' : '读', ch: sg.ch, wantRead: !openOnly, wantAudio: false } };
+  agent.pending = { type: 'confirm', act: act, raw: raw };
+  return { kind: 'confirm', reply: '没听太清。你是想' + (openOnly ? '打开' : '读') + '《' + sg.book + '》的《' + sg.title + '》吗？说“对”就开始，说“不”就算了', keep: true, speak: true };
+}
+function agentRunAct(act, raw, fromVoice) {
+  try { return assistantExec(act, raw, fromVoice); }
+  catch (e) { return { kind: 'unknown', reply: '执行出错：' + (e && e.message || e), keep: true, speak: true }; }
+}
+function agentResolvePending(raw, fromVoice) {
+  // 上一句助手在等回答（确认 / 几个候选挑一个）：处理“对 / 不 / 第一个 / 篇名”
+  var pend = agent.pending; if (!pend) return null;
+  var t = asstClean(raw), n = asstNorm(raw);
+  if (!t) return null;
+  if (/^(取消|算了|不用了|不要了|不要|不了|不是|不对|错了|不读了|不打开|别了|别读了|不听了)$/.test(t) || (/^(不|不是|不对|不用|不要|算了)/.test(t) && t.length <= 6)) {
+    agent.pending = null;
+    return { kind: 'cancel_pending', reply: '好，算了。还想听什么直接说。', keep: true, speak: true };
+  }
+  if (pend.type === 'open_chapter') {
+    // “打开某一篇文章”的反问：接下来这句就是篇名或第几篇
+    var fq = findChapterForCopy(t, true);
+    if (!fq.ok) {
+      return { kind: 'confirm', reply: '没找到「' + t.replace(/^(?:复制|拷贝|打开|读|念)+/, '') + '」这一篇。请再说一遍篇名，或说“第几篇”', keep: true, speak: true };
+    }
+    agent.pending = null;
+    return agentRunAct({ kind: 'book', m: { id: fq.bookId, act: pend.act || '打开', ch: fq.ch, wantRead: !!pend.wantRead, wantAudio: false } }, raw, fromVoice);
+  }
+  if (pend.type === 'confirm') {
+    if (/^(对|是|是的|对的|对呀|对啊|好|好的|好啊|嗯|嗯嗯|行|可以|要|要的|读吧|打开吧|开始|读|打开|没错|就是这样|继续|就它|就是它|读它|ok|OK)/.test(t)) {
+      agent.pending = null;
+      return agentRunAct(pend.act, raw, fromVoice);
+    }
+    agent.pending = null;   // 说的不是确认：当新指令处理
+    return null;
+  }
+  if (pend.type === 'pick') {
+    var opts = pend.options || [], idx = -1, i;
+    var m1 = n.match(/^第?([0-9一二两三四五六七八九十]+)(?:个|篇|本|部|章|条|种)?$/);
+    if (m1) idx = cnNum(m1[1]) - 1;
+    if (!(idx >= 0 && idx < opts.length)) {
+      var q = chTitleNorm(t), qpy = pySeqOf(q);
+      for (i = 0; i < opts.length; i++) {
+        var o = opts[i], on = chTitleNorm(o.title), bn = chTitleNorm(o.book || '');
+        if (on === q || (q.length >= 2 && on.indexOf(q) >= 0) || (on.length >= 2 && q.indexOf(on) >= 0) || (bn && q.indexOf(bn) >= 0 && (on.indexOf(q) >= 0 || q.length <= 4))) { idx = i; break; }
+      }
+      if (idx < 0 && qpy.length >= 2) { for (i = 0; i < opts.length; i++) { if (agentPyScore(qpy, pySeqOf(chTitleNorm(opts[i].title))) >= 0.8) { idx = i; break; } } }
+    }
+    if (!(idx >= 0 && idx < opts.length)) { agent.pending = null; return null; }
+    agent.pending = null;
+    var pick = opts[idx];
+    return agentRunAct({ kind: 'book', m: { id: pick.bookId, act: pend.act || '', ch: pick.ch, wantRead: pend.wantRead !== false, wantAudio: false } }, raw, fromVoice);
+  }
+  agent.pending = null; return null;
+}
+function agentRunSteps(steps, fromVoice, raw) {
+  // 多步依次执行；每步走原来的单句匹配/执行，最后把各步回话合成一句
+  var replies = [], kinds = [], last = null, reading = false;
+  for (var i = 0; i < steps.length; i++) {
+    var st = steps[i], t = asstClean(st); if (!t) continue;
+    var m = null;
+    try { m = assistantMatch(t, st); } catch (e) { m = null; }
+    if (!m) { var sg = agentSuggestAct(t, st); if (sg) m = sg; }
+    if (!m) { if (!asstTtsBarge()) replies.push('没听懂「' + st + '」'); continue; }
+    if (m.kind === 'ask' || m.kind === 'select_fromto') break;
+    var r = null;
+    try { r = assistantExec(m, st, fromVoice); } catch (e) { r = { kind: 'unknown', reply: '执行出错：' + (e && e.message || e), keep: true }; }
+    if (m.kind === 'book' && r && r.kind === 'book') {
+      if (m.m && m.m.pick) { if (r.reply) replies.push(r.reply); break; }   // 有歧义：问了就停，等回答
+      replies.push(agentBookLabel(m.m));
+      if (m.m && (m.m.wantRead || m.m.wantAudio)) reading = true;
+    } else if (r && r.reply && !r.quiet) replies.push(r.reply);
+    if (m.kind === 'read_chapter' || m.kind === 'read_restart' || m.kind === 'read_from_here') reading = true;
+    kinds.push(m.kind); last = r || last;
+  }
+  if (!last) return null;
+  if (!replies.length) return { kind: 'multi', kinds: kinds, quiet: true, keep: true };
+  return { kind: 'multi', kinds: kinds, reply: replies.join('；'), keep: true, speak: !reading };
+}
+
+function assistantMatch(t, raw) {
+  var inReader = !!(cur.book && cur.ready && !$('reader').classList.contains('hidden'));
+  // “把”字句：把声音调大一点 → 声音调大一点（把这段…/把经典摘录… 保持原句）
+  if (/^(把|将)/.test(t)) {
+    var t1 = t.replace(/^(把|将)/, '');
+    if (t1 && !/^(这|那|它|刚才|当前|今日|今天|每日|这句|这一)/.test(t1)) t = t1;
+  }
+  // 已记住选段起点时：说“到这里 / 到本页末尾”直接选到本页最后（不必记得结尾那句）
+  if (voiceSel.armed && inReader && (isPageEndPhrase(t) || isChapEndPhrase(t))) return { kind: 'select_pageend', which: isChapEndPhrase(t) ? 'chap' : 'page' };
+  // 帮助
+  if (/^(帮助|怎么用|你能做什么|能做什么|你会什么|会做什么|有什么功能|指令|命令|语音指令|语音帮助|帮助我|使用说明|你能干啥|你都会啥|你都会什么|你都能做什么|怎么用语音控制|语音助手帮助)$/.test(t)) return { kind: 'help' };
+
+  // 状态问答：读到哪了 / 第几页 / 这一篇多少页 / 这本书多少篇 / 你刚才说什么
+  if (/^(现在|当前|我)?(读|看)?到哪(里|儿|了|啦)?[了啦吗呢]?$|^(现在|当前)?读到(哪|第几)(篇|章|页|了|哪儿|哪里)?[了啦吗呢?？]?$|^(现在|正在)?读的?(是)?(什么|啥|哪一本|哪本书|哪一篇|哪篇|哪一章)[?？]?$|^(这|现在)?(是)?哪(一)?(篇|章|本|页)[?？]?$|^现在(读到|在|是)第几页[了啦?？]?$|^现在读的哪一篇[?？]?$|^读到哪里了[?？]?$/.test(t)) return { kind: 'where' };
+  if (/^(这|本)?(本)?书(一共|总共|共有|有)?(多少|几)(篇|章|品|集)|^这本书(多长|有多少|几篇|多少篇|多少字)/.test(t) || /^(这一?篇|这章|这篇)(一共|总共)?(有)?(多少|几)(页|字|句话)/.test(t) || /^这(一)?篇(多长|有多少字|多少字)/.test(t)) return { kind: 'howmany' };
+  if (/^(你|刚才|刚刚|之前)(说|讲|回答)(的)?(是)?(什么|啥)[?？]?$/.test(t)) return { kind: 'repeat_reply' };
+
+  // 指代上文：刚才那篇 / 再读一下刚才那篇
+  if (/(刚才|刚刚|上次)(读|看|打开|念|听)?的?那?(一)?(篇|章|本|个)$/.test(t) || /^(再读|重读|再打开|再念|再听)(刚才|刚刚|上次)?那?(一)?(篇|章|本)$/.test(t)) {
+    if (agent.lastTarget) {
+      var lt = agent.lastTarget, wr2 = !/^(打开|看)/.test(t);
+      return { kind: 'book', m: { id: lt.bookId, act: wr2 ? '读' : '打开', ch: lt.ch, wantRead: wr2, wantAudio: false } };
+    }
+  }
+
+  // 复制（全篇 / 指定篇 / 篇内小节）
+  var cp = parseAsstCopy(t);
+  if (cp) return cp;
+
+  // 经典摘录（旧称“今日法语 / 每日法语”也仍然听得懂）
+  if (/^(把)?(经典摘录|今日摘录|每日摘录|今天的摘录|今日经典|每日经典|经典法语|今日法语|今天法语|每日法语|今天的法语)(做成|做|生成)(一张|个|张)?(日签)?$/.test(t) || /^(经典摘录|今日摘录|每日摘录|今日经典|今日法语|每日法语)日签$/.test(t)) return { kind: 'daily_diary' };
+  if (/^(读|念|朗读|听)(一下|一遍)?(经典摘录|今日摘录|每日摘录|今天的摘录|今日经典|每日经典|今日法语|今天法语|每日法语|今天的法语)$/.test(t)) return { kind: 'daily_read' };
+  if (/^(下一句法语|法语下一句|下一条法语|换一句法语|法语换一句|再来一句法语|下一条今日法语|下一句今日法语|下一句摘录|下一条摘录|换一条摘录|换一句摘录|下一条经典|下一句经典|再摘一句|再读一条摘录)$/.test(t)) return { kind: 'daily_next' };
+  if (/^(上一句法语|法语上一句|上一条法语|上一条今日法语|上一句今日法语|上一句摘录|上一条摘录|上一条经典|上一句经典)$/.test(t)) return { kind: 'daily_prev' };
+  if (/^(经典摘录|今日摘录|每日摘录|今天的摘录|今日经典|每日经典|经典法语|打开经典摘录|看经典摘录|看一下经典摘录|经典摘录是什么|经典摘录呢|今日法语|今天法语|每日法语|今天的法语|打开今日法语|看今日法语|今日一语|今天的一句法语|每日一句|今日法语是什么|今日法语呢|看一下今日法语)$/.test(t)) return { kind: 'daily_open' };
+
+  // 定时关闭 / 跟读 / 单篇循环
+  if (/^(取消定时|关闭定时|取消定时关闭|不用定时了|取消定时停止|停止定时|取消定时器?)$/.test(t)) return { kind: 'sleep_cancel' };
+  if (/^(关闭跟读|取消跟读|不要跟读|关掉跟读|退出跟读|关闭跟读模式|关跟读|不用跟读)$/.test(t)) return { kind: 'follow_off' };
+  if (/(跟读|每句|跟读模式)/.test(t) || /(读一句|每读一句|读完一句|念一句|每句).*(停|停顿|等).*(秒)/.test(t)) {
+    var mf = t.match(/(?:停|停顿|等|间隔)([0-9一二两三四五六七八九十]+)秒/);
+    var sec = mf ? cnNum(mf[1]) : 0;
+    if (mf && !(sec >= 1 && sec <= 15)) sec = 0;
+    return { kind: 'follow', sec: sec };
+  }
+  if (/^(定时关闭|定时停止|定时|定时暂停|开始定时|定时关)$/.test(t)) return { kind: 'sleep', min: 0 };
+  var sm = parseSleepMinutes(t);
+  if (sm) { if (sm > 600) sm = 600; return { kind: 'sleep', min: sm }; }
+  if (/(单篇循环|循环读这一篇|这一篇循环|重复读这一篇|循环朗读|循环读|循环播放|单篇重复)/.test(t)) {
+    if (/(关闭|取消|不要|别|关掉)/.test(t)) return { kind: 'loop_off' };
+    return { kind: 'loop_on' };
+  }
+
+  // 按句选段（从……到……）
+  if (/^(语音选段|选段|选中文字|选择文字|按句选段|选一段|选字|按句选|选一段文字|摘抄一段|复制一段文字)$/.test(t)) return { kind: 'select_mode' };
+  var mv = parseVoiceFromTo(raw || t);
+  if (mv && inReader && /^(从|由|自|选)/.test(t)) return { kind: 'select_fromto', from: mv.from, to: mv.to };
+
+  // 字号（先于音量：“字大一点”）
+  var fontHit = false;
+  if (/(字号|字体)/.test(t)) fontHit = true;
+  else if (/字/.test(t) && /(大一点|小一点|大点|小点|大些|小些|放大|缩小|放大一点|缩小一点|调大|调小|调大一点|调小一点|加大|减小|再大一点|再小一点|太大|太小)(了|啦|呀|啊)?$/.test(t)) fontHit = true;
+  else if (/^(大一点|小一点|大点|小点|放大|缩小)(字|字体|字号)$/.test(t)) fontHit = true;
+  if (fontHit) {
+    if (/(默认|重置|还原|恢复正常|正常|恢复默认)/.test(t)) return { kind: 'font_reset' };
+    if (/(太大|大过头|大了一点)/.test(t) && !/(小一点)/.test(t)) return { kind: 'font_down' };
+    if (/(太小|小过头|小了一点)/.test(t) && !/(大一点)/.test(t)) return { kind: 'font_up' };
+    var fBig = /(放大|调大|加大|增大|变大|大一点|大点|大些|再大|大)/.test(t), fSmall = /(缩小|调小|减小|变小|小一点|小点|小些|再小|小)/.test(t);
+    if (fBig && !fSmall) return { kind: 'font_up' };
+    if (fSmall && !fBig) return { kind: 'font_down' };
+  }
+
+  // 音量（系统媒体音量：朗读 / 原音 / 普通语音都生效）
+  var volCtx = /(音量|声音|大声|小声|声大|声小|响一点|响点|大点声|小点声|静音|听不见|听不清|听不到|太小声|太大声|太响|太吵|轻一点|轻点|声音再|声再|声儿|响度)/.test(t) ||
+    /^(大一点|小一点|大点|小点|大些|小些|高一点|低一点|响一点|轻一点|大声点|小声点|再大一点|再小一点|大声|小声|最大声|最小声|静音|太大声了?|太小声了?|太响|太吵|再大声|再小声)$/.test(t);
+  if (volCtx) {
+    if (/(最大声|调到最大|开到最大|声音全开|音量全开|调到最高|声音最大|音量最大|最大音量|最大声音)$/.test(t) || /(调到最大|开到最大|声音全开|音量全开)/.test(t)) return { kind: 'vol_max' };
+    if (/(静音|调到最小|最小声|调到最低|声音最小|音量最小|最小音量|最小声音)$/.test(t) || /(静音|调到最小|调到最低)/.test(t) || /^(?:音量|声音)?(?:调到|调成|调为|设为|设成|改到|改成|加到|开到|到)?(?:百分之)?0(?:%|％)?$/.test(t)) return { kind: 'vol_mute' };
+    if (/^(音量|声音|当前音量|现在音量|音量多少|声音多大|音量多大|声音大小|音量大小|音量是多少|声音是多大|现在声音多大|现在音量多少|音量几格|几格音量|音量怎么样|声音怎么样)$/.test(t)) return { kind: 'vol_query' };
+    var mv1 = t.match(/^(?:音量|声音)(?:调到|调成|调为|设为|设成|改到|改成|加到|开到|到|调)?(?:百分之)?([0-9]+)(?:%|百分之)?$/);
+    if (mv1) { var pn = cnNum(mv1[1]); if (!isNaN(pn)) return { kind: 'vol_set', pct: pn }; }
+    var mv2 = t.match(/^(?:音量|声音)(?:调到|调成|调为|设为|设成|改到|改成|加到|开到|到)?(?:百分之)?([一二两三四五六七八九十百]+)(?:%|百分之)?$/);
+    if (mv2) { var pn2 = cnNum(mv2[1]); if (!isNaN(pn2)) return { kind: 'vol_set', pct: pn2 }; }
+    if (/(太大声|太响|太吵|刺耳|声音太大|音量太大|声太大|声大了|大过头)/.test(t)) return { kind: 'vol_down' };
+    if (/(听不见|听不到|听不清|声音太小|音量太小|太小了|太小声|声太小|声小了|小过头)/.test(t)) return { kind: 'vol_up' };
+    var hasUp = /(大|升|高|加|增|响|放大)/.test(t), hasDown = /(小|降|减|低|轻|细)/.test(t);
+    if (hasUp && !hasDown) return { kind: 'vol_up' };
+    if (hasDown && !hasUp) return { kind: 'vol_down' };
+  }
+
+  // 语速
+  if (/^(语速|语速多少|现在语速|语速是多少|朗读速度|读的速度|语速怎么样|现在语速多少)$/.test(t)) return { kind: 'rate_query' };
+  if (/(语速|朗读速度)(默认|正常|重置|复位|还原|恢复默认|恢复|正常|调到?0)|^(正常语速|默认语速|恢复默认语速|语速正常|语速还原|语速复位)$/.test(t)) return { kind: 'rate_reset' };
+  if (/(慢一点|慢点|慢些|读慢|念慢|放慢|说得慢|说慢点|读得慢|太快了|读太快|快过头|慢一些|慢一点读|读的慢一点)/.test(t)) return { kind: 'slower' };
+  if (/(快一点|快点|快些|读快|念快|加快|读得快点|说得快|太慢了|太慢|快一些|语速快点|语速太慢)/.test(t)) return { kind: 'faster' };
+
+  // 主题
+  if (/(夜间模式|夜间|夜读|黑色背景|黑底|晚上模式|暗色|深色|黑暗模式|夜里模式)/.test(t)) return { kind: 'theme', name: 'night' };
+  if (/(白天模式|护眼模式|护眼绿|绿色背景|日间模式|浅色|白底|默认主题|恢复默认主题)/.test(t)) return { kind: 'theme', name: 'green' };
+  if (/(杏仁黄|黄色背景|米黄|暖黄|羊皮纸)/.test(t)) return { kind: 'theme', name: 'yellow' };
+  if (/(青瓷)/.test(t)) return { kind: 'theme', name: 'celadon' };
+  if (/(素白|白色背景|纯白)/.test(t)) return { kind: 'theme', name: 'white' };
+
+  // 目录 / 笔记 / 书架（先于“搜索/查”，避免“查看目录”被当成搜索）
+  if (/^(目录|打开目录|看目录|章节目录|目录页|打开章节目录|显示目录|查看目录|看章节目录|打开目录页)$/.test(t)) return { kind: 'toc' };
+  if (/^(打开笔记|看笔记|我的笔记|笔记|查看笔记|打开我的笔记|看看笔记|笔记呢|打开我的笔记页)$/.test(t)) return { kind: 'notes_open' };
+  if (/^(回书架|返回书架|回到书架|去书架|书架|返回|退出阅读|关闭书|退出|退回书架|回到书架页|回到书目|返回书目)$/.test(t)) return { kind: 'shelf' };
+
+  // 显式问书
+  var mq = t.match(/^(问书|问一下书|问问书|书里怎么说|师父怎么说|耕云导师怎么说|导师怎么说|请开示|查书|翻书|书上怎么说|书里怎么讲|经典里怎么说)(.*)$/);
+  if (mq) return { kind: 'ask', q: mq[2] || '' };
+
+  // 打开书 / 朗读某篇（先于搜索：“找冬令进补读给我听”是读那一篇，不是搜索）
+  var mb = findBookByVoice(t);
+  if (mb) return { kind: 'book', m: mb };
+
+  // 搜索
+  var ms = t.match(/^(搜索|搜一下|搜一搜|搜搜|查一下|查一查|查查|查找|找一下|找一找|找找|搜|查|找)(.*)$/);
+  if (ms) return { kind: 'search', q: ms[2] || '' };
+
+  // 翻页 / 章节 / 页码
+  if (/^(上一页|上页|前一页|往前翻|向前翻|往回翻|翻回去|回上一页|退一页|往前一页|向前一页|上一页吧|翻到上一页)$/.test(t)) return { kind: 'prev_page' };
+  if (/^(下一页|下页|后一页|往后翻|向后翻|翻页|翻过去|翻到下一页|翻一页|继续翻|往后一页|向后一页|翻下一页|翻到下页|翻一翻|往后翻一页|向后翻一页|翻下去)$/.test(t)) return { kind: 'next_page' };
+  if (/^(上一篇|上一章|前一章|上一品|前一篇|上一节)$/.test(t)) return { kind: 'prev_chap' };
+  if (/^(下一篇|下一章|后一章|下一品|后一篇|下一节)$/.test(t)) return { kind: 'next_chap' };
+  if (/^(最后一页|翻到最后一页|最后一章|最后一篇|最后页|到最后|翻到最后|翻到末尾|末尾|最后面)$/.test(t)) return { kind: 'last_page' };
+  if (/^(回到开头|从头开始|回到第一页|第一页|回开头|回到首页|翻到第一页|回最前|翻回第一页|从头翻|回到最前面|回到开头页|翻到开头)$/.test(t)) return { kind: 'first_page' };
+  var mp = t.match(/第?([0-9一二两三四五六七八九十百零〇]+)页/);
+  if (mp && /(翻到|跳到|去|到|回|翻|跳)/.test(t) && !/上一页|下一页|最后一页|第一页|这一页|这页|此页|本页|那一页/.test(t)) return { kind: 'goto_page', n: cnNum(mp[1]) };
+  var mc = t.match(/第?([0-9一二两三四五六七八九十百零〇]+)(章|篇|品|节)/);
+  if (mc && (/(翻到|跳到|去|到|打开|读|看|回到|翻|跳)/.test(t) || /^第?[0-9一二两三四五六七八九十百零〇]+(章|篇|品|节)$/.test(t)) && !/(上一|下一|前一|后一|最后|第一)/.test(t) && !/(这|此|本|那)(一)?(章|篇|品|节)/.test(t)) return { kind: 'goto_chap', n: cnNum(mc[1]) };
+
+  // 继续上次阅读
+  if (/^(继续上次阅读|继续上次读|接着上次读|上次读到哪|上次读到哪里|接着读上次的|继续上次|上次读到哪了|上次读哪了)$/.test(t)) return { kind: 'continue_read' };
+
+  // 朗读控制
+  if (/^(暂停|暂停朗读|暂停播放|先暂停一下|暂停一下|暂停阅读|先暂停|暂停念|暂停一下朗读|先暂停朗读|停一下别读|先别读了|先停一下)$/.test(t)) return { kind: 'pause' };
+  if (/^(停止|停下来|停止朗读|停止播放|别读了|不要读了|不读了|别念了|不要念了|停|停下|停一下|别放了|关闭声音|关掉声音|不要声音了|安静|安静点|别说了|不用读了|停止阅读|停读|别读|好了不读了|可以停了|停吧|停掉|停一停|别播了|不要播了|别念|不念了|结束朗读|退出朗读|关闭朗读|不要放了|别再读了|别念啦|不要念啦|停了吧)$/.test(t)) return { kind: 'stop' };
+  if (/^(继续|继续读|接着读|继续朗读|继续播放|接着播放|恢复朗读|接着念|继续念|往下读|继续吧|继续播放朗读|接着来|继续下去|往下念|接着放|继续放|再接着读|从这儿继续读)$/.test(t)) return { kind: 'resume' };
+  if (/^(上一句|前一句|上句|前一句呢|上一句吧|退回上一句|回上一句|再听一遍上一句)$/.test(t)) return { kind: 'prev_sent' };
+  if (/^(下一句|后一句|下句|下一句吧|跳过这一句|换下一句|再读下一句)$/.test(t)) return { kind: 'next_sent' };
+  if (/^(从头读|重新读|重新朗读|从头开始读|重新读这一篇|重新读这一章|重读这一章|重读|再读一遍|重新念|从头念|从头开始念|从新读|重读一遍|再念一遍|再来一遍|再读一次|再念一次|再读一下|重新读一遍|再读读|再读读这一章|再读读这一篇|再读读这一页)$/.test(t)) return { kind: 'read_restart' };
+  if (/^(从这(里|儿|段|一段)?开始读|从这里读|从这一段读|从当前读|从选中的开始读|从选中处读|从这读|从这里开始念|从这开始读|从当前页开始读)$/.test(t)) return { kind: 'read_from_here' };
+  if (/^(读这一章|读这一篇|读这一页|读一下|朗读|开始朗读|朗读这一章|朗读这一篇|读给我听|念一下|念这一章|念这一篇|读吧|读起来|给我读|读|念|念书|读书|开始读|念给我听|读来听|念来听|朗读一下|读一下这章|读这章|读这篇|念这章|朗读吧|开始念|开始读吧|念吧|读一遍|读一遍这一章|读一下这一页|念一下这一章|念一段)$/.test(t)) return { kind: 'read_chapter' };
+
+  // 笔记 / 日签
+  if (/^(写一条笔记|写笔记|写点笔记|写个笔记|记笔记|记一下|记下来|记下|记录下来|记录一下|记到笔记|记到笔记里|加入笔记|收藏这(段|段话|一句|一段|句话)|把?这(段|段话|一句|一段|句话)记|记住这(段|段话|一句)|写一条心得|口述心得|记一条|记个笔记|记这句|记这一段|帮我记|写下来|记一下这段|记一下这句|记下来这段|收藏这句话)/.test(t)) return { kind: 'note_add' };
+  if (/^(做成日签|生成日签|做日签|做一张日签|制作日签|用这段做日签|把这段做成日签|日签|做个日签|做张日签|生成一张日签|把这段做日签|用这段生成日签|用这段话做日签|把这段话做成日签|做成一张日签|把这一句做成日签|生成一张日签|做一张|做成一张|生成日签图|做成日签图|把这句话做成日签|用这句话做成日签|把这一段做成日签)/.test(t)) return { kind: 'diary_make' };
+
+  return null;
+}
+
+// ---------- 执行 ----------
+function asstResumePausedTts(res) {
+  if (!asst.pausedTts) return false;
+  asst.pausedTts = false;
+  var k = (res && res.kind) || '';
+  var okKinds = { vol_up: 1, vol_down: 1, vol_set: 1, vol_max: 1, vol_mute: 1, vol_query: 1, slower: 1, faster: 1, rate_reset: 1, rate_query: 1, font_up: 1, font_down: 1, font_reset: 1, theme: 1, sleep: 1, sleep_cancel: 1, help: 1,
+    next_page: 1, prev_page: 1, prev_chap: 1, next_chap: 1, goto_page: 1, goto_chap: 1, last_page: 1, first_page: 1,
+    loop_on: 1, loop_off: 1, follow: 1, follow_off: 1, copy_chapter: 1, copy_named: 1, copy_section: 1, note_add: 1, diary_make: 1 };
+  if (okKinds[k] && tts.active && tts.state === 'paused') { try { if (window.Android && Android.ttsResume) Android.ttsResume(); } catch (e) {} return true; }
+  return false;
+}
+function asstResumeForTransport() {
+  asst.pausedTts = false;
+  if (tts.active && tts.state === 'paused') { try { if (window.Android && Android.ttsResume) Android.ttsResume(); } catch (e) {} }
+}
+function asstStayKind(k) {
+  // 还需要用户接着回答（对/不/第几个）或没听懂要再说一遍的：面板不收、继续听
+  return k === 'confirm' || k === 'pick' || k === 'unknown' || k === 'wake';
+}
+function assistantFeedback(raw, res, fromVoice) {
+  if (!res) return;
+  if (res.quiet) {
+    if (res.kind === 'ignored') {
+      if (fromVoice) { if (asst.open && !asst.stopByUser) asstScheduleRelisten(res.afterMs || 300); }
+      else if (!res.keep) closeVoiceSel();
+      return;
+    }
+    if (fromVoice) {
+      // 静默指令（翻页/开书/复制…）若刚才喊如意时暂停了朗读：该继续读的恢复朗读
+      asstResumePausedTts(res);
+      // 语音指令执行完：自动收起面板，回到“喊如意再展开”；需要接着选/答的留在面板里继续听
+      if (res.stay && asst.open) asstScheduleRelisten(res.afterMs || 200);
+      else if (asst.open) closeVoiceSel();
+      else { try { syncWake(); } catch (e) {} }
+      return;
+    }
+    if (!res.keep) closeVoiceSel();
+    return;
+  }
+  var reply = res.reply || '';
+  if (reply) toast(reply, 2000);
+  asstRenderLast(raw, reply, res);
+  var resumed = asstResumePausedTts(res);
+  if (!fromVoice) {
+    if (!res.keep) closeVoiceSel();
+    return;
+  }
+  asst.errCount = 0;
+  var stay = asstStayKind(res.kind);
+  var canSpeak = !!reply && !!window.Android && !!Android.speakPlain && !res.speakOff && res.speak !== false &&
+    !(tts.active && res.kind !== 'pause' && res.kind !== 'stop') && !resumed;
+  if (stay) {
+    if (canSpeak) {
+      asst.relistenAfterReply = true;
+      try { ask.speaking = true; Android.speakPlain(reply, S.ttsRate); }
+      catch (e) { asst.relistenAfterReply = false; ask.speaking = false; asstScheduleRelisten(350); }
+    } else if (asstCanHearNow()) {
+      asstScheduleRelisten(res.resumeMs || (resumed ? 600 : 350));
+    }
+    return;
+  }
+  // 一次性指令：执行完自动收起面板（正在用 App 时也一样），之后喊“如意”再展开
+  var speaking = false;
+  if (canSpeak) {
+    try { ask.speaking = true; Android.speakPlain(reply, S.ttsRate); speaking = true; }
+    catch (e) { ask.speaking = false; }
+  }
+  if (asst.open) closeVoiceSel();
+  else if (!speaking) { try { syncWake(); } catch (e) {} }
+}
+function asstVolGet() {
+  try {
+    if (window.Android && Android.volumePercent) { var v = Android.volumePercent(); if (typeof v === 'number' && v >= 0) return v; }
+  } catch (e) {}
+  return -1;
+}
+function asstVolumeExec(m) {
+  var k = m.kind, pct = -1, old = asstVolGet();
+  if (!window.Android || !Android.adjustVolume) {
+    return { kind: k, reply: '网页版请用手机侧边的音量键调节', keep: true, speak: false };
+  }
+  if (k === 'vol_query') {
+    if (old < 0) return { kind: k, reply: '读不到当前音量', keep: true, speak: false };
+    return { kind: k, reply: '现在音量是百分之 ' + old, keep: true, speak: true };
+  }
+  if (k === 'vol_up' || k === 'vol_down') {
+    var dir = k === 'vol_up' ? 1 : -1;
+    try { pct = Android.adjustVolume(dir); } catch (e) { pct = -1; }
+    if (pct < 0) return { kind: k, reply: '调音量失败，可以用手机侧边的音量键', keep: true, speak: false };
+    if (dir > 0 && old >= 0 && pct <= old) return { kind: k, reply: '已经是最大声了', keep: true, speak: true };
+    if (dir < 0 && pct <= 0) return { kind: k, reply: '已经是最小（静音）了', keep: true, speak: true };
+    return { kind: k, reply: (dir > 0 ? '已调大声，' : '已调小声，') + '音量百分之 ' + pct, keep: true, speak: true };
+  }
+  var target = k === 'vol_max' ? 100 : (k === 'vol_mute' ? 0 : clamp(Math.round(m.pct), 0, 100));
+  try { pct = Android.setVolumePercent ? Android.setVolumePercent(target) : -1; } catch (e) { pct = -1; }
+  if (pct < 0) return { kind: k, reply: '调音量失败，可以用手机侧边的音量键', keep: true, speak: false };
+  if (k === 'vol_mute') return { kind: k, reply: '已静音', keep: true, speak: false };
+  if (k === 'vol_max') return { kind: k, reply: '已调到最大声', keep: true, speak: true };
+  return { kind: k, reply: '音量已调到百分之 ' + pct, keep: true, speak: true };
+}
+function asstRateExec(m) {
+  var k = m.kind, cur = +S.ttsRate || 0;
+  if (k === 'rate_query') return { kind: k, reply: '现在语速是 ' + fmtRate(S.ttsRate), keep: true, speak: true };
+  if (k === 'rate_reset') { setDefaultRate(0); return { kind: k, reply: '语速已恢复正常', keep: true, speak: true }; }
+  if (k === 'slower') {
+    if (cur <= -60) return { kind: k, reply: '已经是最慢语速了', keep: true, speak: false };
+    setDefaultRate(clamp(cur - 10, -60, 60));
+    return { kind: k, reply: '语速已调慢：' + fmtRate(S.ttsRate), keep: true, speak: true };
+  }
+  if (cur >= 60) return { kind: k, reply: '已经是最快语速了', keep: true, speak: false };
+  setDefaultRate(clamp(cur + 10, -60, 60));
+  return { kind: k, reply: '语速已调快：' + fmtRate(S.ttsRate), keep: true, speak: true };
+}
+function assistantExec(m, raw, fromVoice) {
+  var k = m.kind, inReader = !!(cur.book && cur.ready && !$('reader').classList.contains('hidden'));
+  switch (k) {
+    case 'help':
+      openVoiceSel();
+      return { kind: k, reply: '我是如意。可以叫我“如意”再说指令：翻页、读这一章、停、大声一点、小声一点、快一点、慢一点、字大一点、打开某本书、搜索、目录、复制全篇、复制某一篇、复制某一节、记笔记、做日签、定时关闭、跟读、经典摘录，也能回答书里的问题。', keep: true, speak: true };
+    case 'daily_open': openDaily(); return { kind: k, quiet: true };
+    case 'daily_read': openDaily(); setTimeout(function () { if (!ask.speaking) dailySpeak(); }, 350); return { kind: k, quiet: true };
+    case 'daily_next': if (!daily.open) openDaily(); dailyNext(); return { kind: k, quiet: true };
+    case 'daily_prev': if (!daily.open) openDaily(); dailyPrev(); return { kind: k, quiet: true };
+    case 'daily_diary': dailyDiary(); return { kind: k, quiet: true };
+    case 'sleep_cancel':
+      if (tts.sleepAt || tts.sleepTimer) { clearSleepTimer(true); return { kind: k, reply: '已取消定时关闭', keep: true, speak: true }; }
+      return { kind: k, reply: '现在没有定时', keep: true, speak: true };
+    case 'sleep':
+      if (!m.min) {
+        openSleepSheet();
+        return { kind: k, reply: '请选择多久后暂停朗读', keep: false, speak: true };
+      }
+      setSleepTimer(m.min, true);
+      return { kind: k, reply: '已定时：' + fmtSleep(m.min * 60000) + '后暂停朗读', keep: true, speak: true };
+    case 'select_pageend':
+      if (!voiceSel.armed) return { kind: k, reply: '还没有记住起点，请先说「从……开始」', keep: true, speak: true };
+      voiceSelectPageEnd(m.which);
+      return { kind: k, quiet: true };
+    case 'follow_off': setFollowSec(0, true); return { kind: k, reply: '已关闭跟读模式', keep: false, speak: true };
+    case 'follow':
+      if (!tts.active && !inReader) return { kind: k, reply: '请先打开一本书再开始跟读', keep: true, speak: true };
+      setFollowSec(m.sec || 4, true);
+      return { kind: k, reply: '跟读模式：读一句停 ' + (m.sec || 4) + ' 秒', keep: false, speak: true };
+    case 'loop_on':
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      if (!S.repeatOne) toggleRepeat();
+      return { kind: k, reply: '已开启单篇循环', keep: false, speak: true };
+    case 'loop_off':
+      if (S.repeatOne) toggleRepeat();
+      return { kind: k, reply: '已关闭单篇循环', keep: true, speak: true };
+    case 'select_mode':
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      openVoiceSel(); toggleVselMore(true);
+      return { kind: k, reply: '说：从……开始，到……结束', keep: true, speak: true };
+    case 'select_fromto':
+      if ($('vselFrom')) $('vselFrom').value = m.from;
+      if ($('vselTo')) $('vselTo').value = m.to;
+      voiceSel.from = m.from; voiceSel.to = m.to; voiceSelectGo();
+      return { kind: k, quiet: true };
+    case 'font_reset': setFontSize(DEFAULT_SETTINGS.fontSize || 20); return { kind: k, reply: '字号已恢复默认：' + S.fontSize, keep: true, speak: true };
+    case 'font_up':
+      if (S.fontSize >= 34) return { kind: k, reply: '已经是最大字号了', keep: true, speak: true };
+      setFontSize(clamp(S.fontSize + 2, 14, 34));
+      return { kind: k, reply: '字大了一点：' + S.fontSize, keep: true, speak: true };
+    case 'font_down':
+      if (S.fontSize <= 14) return { kind: k, reply: '已经是最小字号了', keep: true, speak: true };
+      setFontSize(clamp(S.fontSize - 2, 14, 34));
+      return { kind: k, reply: '字小了一点：' + S.fontSize, keep: true, speak: true };
+    case 'vol_up': case 'vol_down': case 'vol_set': case 'vol_max': case 'vol_mute': case 'vol_query':
+      return asstVolumeExec(m);
+    case 'slower': case 'faster': case 'rate_reset': case 'rate_query':
+      return asstRateExec(m);
+    case 'theme': {
+      var tn = { night: '夜间模式', green: '护眼绿', yellow: '杏仁黄', celadon: '青瓷', white: '素白' }[m.name] || '主题';
+      setTheme(m.name);
+      return { kind: k, reply: '已切换' + tn, keep: true, speak: true };
+    }
+    case 'book':
+      if (m.m && m.m.askWhich) {
+        agent.pending = { type: 'open_chapter', wantRead: !!m.m.wantRead, act: m.m.act || '打开', raw: raw };
+        return { kind: 'confirm', reply: '要' + (m.m.wantRead ? '读' : '打开') + '哪一篇？直接说篇名（比如“义犬”），或说“第几篇”', keep: true, speak: true };
+      }
+      if (m.m && m.m.pick) {
+        var aopts = m.m.options || [];
+        agent.pending = { type: 'pick', options: aopts, act: m.m.act, wantRead: m.m.wantRead !== false, raw: raw };
+        var onames = aopts.map(function (o, oi) { return (oi + 1) + '.《' + o.title + '》（' + (o.book || '') + '）'; }).join('  ');
+        return { kind: 'pick', reply: '找到好几篇：' + onames + '。要哪一篇？说“第 1 个”或者说篇名', keep: true, speak: true };
+      }
+      assistantOpenBook(m.m); return { kind: k, quiet: true };
+    case 'confirm': return { kind: k, reply: m.reply || '', keep: true, speak: true };
+    case 'shelf':
+      if (inReader) backToShelf(); else toast('已经在书架了', 1200);
+      return { kind: k, quiet: true };
+    case 'toc':
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      openToc(); return { kind: k, quiet: true };
+    case 'notes_open':
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      openNotes(); return { kind: k, quiet: true };
+    case 'search': {
+      var qs = m.q || '';
+      openSearch();
+      if (!qs) return { kind: k, quiet: true };
+      srch.scope = 'all'; syncSearchScope();
+      var si = $('searchInput'); if (si) si.value = qs;
+      var sc = $('searchClear'); if (sc) sc.classList.remove('hidden');
+      runSearch(qs); toast('搜索：' + qs, 1400);
+      return { kind: k, quiet: true };
+    }
+    case 'ask': asst.pausedTts = false; askStart(m.q || '', fromVoice); return { kind: k, quiet: true };
+    case 'prev_page':
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      prevPage(); toast('上一页', 900); return { kind: k, quiet: true };
+    case 'next_page':
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      nextPage(); toast('下一页', 900); return { kind: k, quiet: true };
+    case 'prev_chap':
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      if (cur.chapter > 0) { var wp1 = tts.active; jumpChapter(cur.chapter - 1); if (wp1) { asst.pausedTts = false; startTTS(0); } toast('上一篇', 1000); return { kind: k, quiet: true }; }
+      return { kind: k, reply: '已是第一篇', keep: true, speak: true };
+    case 'next_chap':
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      if (cur.chapter + 1 < cur.book.chapters.length) { var wn1 = tts.active; jumpChapter(cur.chapter + 1); if (wn1) { asst.pausedTts = false; startTTS(0); } toast('下一篇', 1000); return { kind: k, quiet: true }; }
+      return { kind: k, reply: '已是最后一篇', keep: true, speak: true };
+    case 'last_page':
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      loadChapter(cur.book.chapters.length - 1, { page: 0 }); setPage(cur.pages - 1, false, 0); toast('已到最后一页', 1200);
+      return { kind: k, quiet: true };
+    case 'first_page':
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      setPage(0, true, -1); toast('已回到开头', 1200); return { kind: k, quiet: true };
+    case 'goto_page': {
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      var pn = m.n;
+      if (!(pn >= 1)) return { kind: k, reply: '没听清页码', keep: true, speak: true };
+      if (pn > cur.pages) return { kind: k, reply: '这一篇一共 ' + cur.pages + ' 页', keep: true, speak: true };
+      setPage(pn - 1, true, (pn - 1) >= cur.page ? 1 : -1); toast('第 ' + pn + ' 页', 1000);
+      return { kind: k, quiet: true };
+    }
+    case 'goto_chap': {
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      var cn = m.n, total = cur.book.chapters.length;
+      if (!(cn >= 1)) return { kind: k, reply: '没听清第几篇', keep: true, speak: true };
+      if (cn > total) return { kind: k, reply: '这本书一共 ' + total + ' 篇（章）', keep: true, speak: true };
+      var wg1 = tts.active; jumpChapter(cn - 1); if (wg1) { asst.pausedTts = false; startTTS(0); } toast('第 ' + cn + ' 篇', 1000);
+      return { kind: k, quiet: true };
+    }
+    case 'continue_read': {
+      var last = loadJSON('ax_last', null);
+      if (!last || !last.bookId) return { kind: k, reply: '还没有阅读记录', keep: true, speak: true };
+      continueReading();
+      return { kind: k, reply: '已回到上次读到的位置', keep: false, speak: true };
+    }
+    case 'pause':
+      if (tts.active) { asst.pausedTts = false; try { Android.ttsPause(); } catch (e) {} return { kind: k, reply: '已暂停朗读', keep: true, speak: true }; }
+      if (audio.state === 'playing') { try { Android.audioPause(); } catch (e) {} return { kind: k, reply: '已暂停播放', keep: true, speak: true }; }
+      return { kind: k, reply: '现在没有在朗读', keep: true, speak: true };
+    case 'stop': {
+      var did = false;
+      if (tts.active) { stopTts(); did = true; }
+      if (ask.speaking) { stopPlainSpeech(); did = true; }
+      if (audio.state === 'playing' || audio.state === 'paused' || audio.state === 'loading') { audioStop(); did = true; }
+      asst.pausedTts = false;
+      return { kind: k, reply: did ? '已停止' : '现在没有在播放', keep: true, speak: true };
+    }
+    case 'resume':
+      asst.pausedTts = false;
+      if (tts.active && tts.state === 'paused') { try { Android.ttsResume(); } catch (e) {} return { kind: k, quiet: true }; }
+      if (audio.state === 'paused') { try { Android.audioResume(); } catch (e) {} return { kind: k, quiet: true }; }
+      if (!tts.active && inReader) { startTTS(cur.anchor); return { kind: k, quiet: true }; }
+      return { kind: k, reply: '现在没有可以继续的内容', keep: true, speak: true };
+    case 'prev_sent':
+      if (tts.active) { asstResumeForTransport(); ttsPrev(); return { kind: k, quiet: true }; }
+      return { kind: k, reply: '现在没有在朗读', keep: true, speak: true };
+    case 'next_sent':
+      if (tts.active) { asstResumeForTransport(); ttsNext(); return { kind: k, quiet: true }; }
+      return { kind: k, reply: '现在没有在朗读', keep: true, speak: true };
+    case 'read_chapter':
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      asst.pausedTts = false;
+      startTTS();
+      return { kind: k, quiet: true };
+    case 'read_restart':
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      asst.pausedTts = false;
+      if (tts.active) stopTts();
+      loadChapter(cur.chapter, { page: 0 });
+      startTTS(0); toast('从头开始朗读', 1500);
+      return { kind: k, quiet: true };
+    case 'read_from_here': {
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      var fromOff = (sel && sel.custom) ? sel.start : cur.anchor;
+      asst.pausedTts = false;
+      clearSelectionOnly(); startTTS(fromOff);
+      return { kind: k, quiet: true };
+    }
+    case 'copy_chapter': {
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      var cc0 = cur.book.chapters[cur.chapter];
+      var ct0 = copyChapterBody(cc0, true);
+      copyOut((ct0.title ? ct0.title + '\n\n' : '') + ct0.body);
+      return { kind: k, reply: '已复制《' + cc0.title + '》全文（' + ct0.body.length + ' 字）', keep: true, speak: true };
+    }
+    case 'copy_named': {
+      var fcn = null;
+      if (typeof m.n === 'number' && !isNaN(m.n)) {
+        if (!inReader) return { kind: k, reply: '请先打开一本书，再说第几篇', keep: true, speak: true };
+        var totalC = cur.book.chapters.length;
+        if (!(m.n >= 1 && m.n <= totalC)) return { kind: k, reply: '这本书一共 ' + totalC + ' 篇（章）', keep: true, speak: true };
+        fcn = { ok: true, bookId: cur.bookId, ch: m.n - 1, c: cur.book.chapters[m.n - 1] };
+      } else fcn = findChapterForCopy(m.name || '');
+      if (!fcn.ok) return { kind: k, reply: fcn.reply, keep: true, speak: true };
+      var ct1 = copyChapterBody(fcn.c, fcn.bookId === cur.bookId && inReader);
+      copyOut((ct1.title ? ct1.title + '\n\n' : '') + ct1.body);
+      return { kind: k, reply: '已复制《' + fcn.c.title + '》全文（' + ct1.body.length + ' 字）', keep: true, speak: true };
+    }
+    case 'copy_section': {
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      var cc2 = cur.book.chapters[cur.chapter];
+      var secInfo = chapterSectionsOf(cc2), pickSec = null;
+      if (typeof m.n === 'number' && !isNaN(m.n)) {
+        if (secInfo.secs.length && m.n <= secInfo.secs.length) pickSec = secInfo.secs[m.n - 1];
+        else if (secInfo.secs.length) return { kind: k, reply: '这一篇一共 ' + secInfo.secs.length + ' 节', keep: true, speak: true };
+      } else if (m.name) {
+        var nn = chTitleNorm(m.name), nn2 = secNorm2(m.name), all = secInfo.secs.concat(secInfo.subs), pass, si, hitSec = null;
+        for (pass = 0; pass < 2 && !hitSec; pass++) {
+          for (si = 0; si < all.length; si++) {
+            var hn = chTitleNorm(all[si].title), hn2 = secNorm2(all[si].title);
+            if (!hn) continue;
+            if (pass === 0) {
+              if (hn === nn || (nn2 && hn2 && hn2 === nn2 && nn2.length >= 3)) { hitSec = all[si]; break; }
+            } else {
+              if ((nn.length >= 2 && (hn.indexOf(nn) >= 0 || nn.indexOf(hn) >= 0)) || (nn2.length >= 2 && hn2 && (hn2.indexOf(nn2) >= 0 || nn2.indexOf(hn2) >= 0))) { hitSec = all[si]; break; }
+            }
+          }
+        }
+        pickSec = hitSec;
+      }
+      if (!pickSec) {
+        if (!secInfo.secs.length) {
+          var ct3 = copyChapterBody(cc2, true);
+          copyOut((ct3.title ? ct3.title + '\n\n' : '') + ct3.body);
+          return { kind: k, reply: '这一篇没有分小节，已复制全篇（' + ct3.body.length + ' 字）', keep: true, speak: true };
+        }
+        return { kind: k, reply: '这一篇里没找到「' + (m.name || ('第 ' + m.n + ' 节')) + '」这一节；可以说“复制第 1 节、第 2 节…”或小节标题', keep: true, speak: true };
+      }
+      var stxt = chapterRangeText(cc2, pickSec.s, pickSec.e);
+      copyOut(stxt);   // stxt 已含小节标题
+      return { kind: k, reply: '已复制《' + cc2.title + '》的「' + pickSec.title + '」这一节（' + stxt.length + ' 字）', keep: true, speak: true };
+    }
+    case 'where': {
+      if (!inReader) return { kind: k, reply: '现在在书架，还没打开书。说“打开心经”或“读读证道歌”就可以开始。', keep: true, speak: true };
+      var wcc = cur.book.chapters[cur.chapter];
+      var wrep = '现在读《' + cur.book.title + '》的《' + wcc.title + '》，第 ' + (cur.page + 1) + ' 页，共 ' + cur.pages + ' 页';
+      if (tts.active && tts.state === 'playing') wrep += '，正在朗读';
+      if (tts.sleepAt && tts.sleepAt > Date.now()) wrep += '，定时 ' + fmtSleep(tts.sleepAt - Date.now()) + '后停';
+      return { kind: k, reply: wrep, keep: true, speak: true };
+    }
+    case 'howmany': {
+      if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      var hcc = cur.book.chapters[cur.chapter];
+      var hrep;
+      if (/多少?页|几页|多少字|多少句话|多长/.test(raw)) hrep = '《' + hcc.title + '》这一篇一共 ' + cur.pages + ' 页，约 ' + (hcc._len || 0) + ' 字';
+      else hrep = '《' + cur.book.title + '》一共 ' + cur.book.chapters.length + ' 篇';
+      return { kind: k, reply: hrep, keep: true, speak: true };
+    }
+    case 'repeat_reply':
+      return { kind: k, reply: '我刚才说的是：' + (asst.lastReply || '还没说什么'), keep: true, speak: true };
+    case 'cancel_pending':
+      return { kind: k, reply: m.reply || '好，算了。', keep: true, speak: true };
+    case 'pick':
+      return { kind: k, reply: m.reply || '', keep: true, speak: true };
+    case 'note_add': assistantNote(raw); return { kind: k, quiet: true };
+    case 'diary_make': assistantDiary(raw); return { kind: k, quiet: true };
+  }
+  return { kind: 'unknown', unknown: true, reply: '没听懂「' + raw + '」。可以这样说：如意，下一页；如意，读这一章；如意，复制全篇；大声一点；打开心经；回书架；复制义犬全文；打开某一篇文章。', keep: true, speak: true };
+}
+function assistantRun(raw, fromVoice, altResults) {
+  var list = [];
+  function push(x) { x = stripWakeWord(String(x == null ? '' : x)).trim(); if (x && list.indexOf(x) < 0) list.push(x); }
+  push(raw);
+  if (altResults && altResults.length) for (var i = 0; i < altResults.length; i++) push(altResults[i]);
+  if (!list.length) {
+    // 只喊了“如意”（没带指令）：应一声“如意在，请说”，接着听下一条
+    if (wakeOnly(raw)) {
+      var rw = { kind: 'wake', reply: '如意在，请说', keep: true, speak: true };
+      assistantFeedback(String(raw == null ? '' : raw), rw, fromVoice);
+      return rw;
+    }
+    return null;
+  }
+  var top0 = list[0];
+
+  // ① 上一句助手在等回答（“对/不/第一个/篇名”）：先处理
+  if (agent.pending) {
+    var pres = null;
+    try { pres = agentResolvePending(top0, fromVoice); } catch (e) { pres = null; }
+    if (pres) { assistantFeedback(top0, pres, fromVoice); return pres; }
+  }
+
+  // ② 复合指令（“读读心经，然后慢一点，三十分钟后停”）：拆成多步依次执行
+  var steps = [];
+  try { steps = agentSplit(top0); } catch (e) { steps = [top0]; }
+  if (steps.length > 1) {
+    var mres = null;
+    try { mres = agentRunSteps(steps, fromVoice, top0); } catch (e) { mres = null; }
+    if (mres) { assistantFeedback(top0, mres, fromVoice); return mres; }
+  }
+
+  // ③ 单步：识别引擎会给几个候选，逐个试，取第一个能听懂的
+  var chosen = null, m = null;
+  for (var j = 0; j < list.length; j++) {
+    var c = list[j], t = asstClean(c);
+    if (!t) continue;
+    var mm = assistantMatch(t, c);
+    if (mm) { chosen = c; m = mm; break; }
+  }
+  if (!m) {
+    // 朗读中“边读边听”（持续聆听）：听到的多半是朗读声/杂音——不是指令就安静忽略，不打断、不回“没听懂”
+    if (asstTtsBarge()) {
+      var rr = { kind: 'ignored', quiet: true, afterMs: 300 };
+      assistantFeedback(top0, rr, fromVoice);
+      return rr;
+    }
+    // 没对上任何指令：按读音猜篇名，问一句“你是想读《X》吗？说对就开始”
+    var sug = null;
+    try { sug = agentSuggestAct(asstClean(top0), top0); } catch (e) { sug = null; }
+    if (sug) { assistantFeedback(top0, sug, fromVoice); return sug; }
+    if (asstLooksLikeQuestion(top0)) {
+      asst.pausedTts = false;
+      closeVoiceSel();
+      askStart(top0, fromVoice);
+      return { kind: 'ask', quiet: true };
+    }
+    agent.pending = null;
+    var r = { kind: 'unknown', unknown: true, reply: '没听懂「' + top0 + '」。可以这样说：如意，读读证道歌；慢一点；下一页；复制全篇；我刚才说到哪了。', keep: true, speak: true };
+    assistantFeedback(top0, r, fromVoice);
+    return r;
+  }
+  agent.lastKind = m.kind; agent.lastRaw = chosen || top0;
+  var res;
+  res = assistantExec(m, chosen, fromVoice);
+  if (res && res.reply) agent.lastReply = res.reply;
+  assistantFeedback(chosen, res, fromVoice);
+  return res;
+}
+
+// ====================== 听经助手：定时关闭 + 跟读模式 ======================
+var sleepCycle = 0;
+function fmtSleep(ms) {
+  var m = Math.max(1, Math.round(ms / 60000));
+  if (m >= 60) { var h = Math.floor(m / 60), r = m % 60; return h + '小时' + (r ? r + '分' : ''); }
+  return m + '分钟';
+}
+function syncTtsExtras() {
+  var sc = $('ttsSleepChip');
+  if (sc) {
+    var on = tts.sleepAt && tts.sleepAt > Date.now();
+    sc.classList.toggle('on', !!on);
+    sc.textContent = on ? ('定时 ' + fmtSleep(tts.sleepAt - Date.now()) + '后停') : '定时关闭';
+  }
+  var fc = $('ttsFollowChip');
+  if (fc) {
+    var fs = +S.followSec || 0;
+    fc.classList.toggle('on', fs > 0);
+    fc.textContent = fs > 0 ? ('跟读：停 ' + fs + ' 秒') : '跟读模式';
+  }
+}
+function setSleepTimer(min, quiet) {
+  clearSleepTimer(true);
+  min = Math.round(+min || 0);
+  if (min <= 0) { if (!quiet) toast('已取消定时关闭', 1600); return; }
+  if (min > 600) min = 600;
+  var ms = min * 60000;
+  tts.sleepAt = Date.now() + ms;
+  tts.sleepTimer = setTimeout(function () {
+    // 网页版 / 无原生定时器时兜底
+    if (!window.Android || !Android.ttsSetSleepTimer) onSleepFired();
+  }, ms + 80);
+  if (window.Android && Android.ttsSetSleepTimer && tts.active) { try { Android.ttsSetSleepTimer(ms); } catch (e) {} }
+  syncTtsExtras();
+  if (!quiet) toast('已定时：' + fmtSleep(ms) + '后自动暂停朗读', 2400);
+}
+function clearSleepTimer(quiet) {
+  var had = !!(tts.sleepTimer || tts.sleepAt);
+  if (tts.sleepTimer) { clearTimeout(tts.sleepTimer); tts.sleepTimer = 0; }
+  tts.sleepAt = 0;
+  if (had && window.Android && Android.ttsSetSleepTimer) { try { Android.ttsSetSleepTimer(0); } catch (e) {} }
+  syncTtsExtras();
+  if (!quiet) toast('已取消定时关闭', 1500);
+}
+function onSleepFired() {
+  if (tts.sleepTimer) { clearTimeout(tts.sleepTimer); tts.sleepTimer = 0; }
+  tts.sleepAt = 0;
+  if (tts.active && (tts.state === 'playing' || tts.state === 'loading')) { try { if (window.Android && Android.ttsPause) Android.ttsPause(); } catch (e) {} }
+  syncTtsExtras();
+  toast('定时已到，已暂停朗读', 2400);
+}
+function cycleSleepChip() {
+  if (tts.sleepAt) { clearSleepTimer(); sleepCycle = 0; return; }
+  var opts = [15, 30, 60];
+  var m = opts[sleepCycle % opts.length]; sleepCycle++;
+  setSleepTimer(m);
+}
+// 定时关闭：点朗读条「定时关闭」弹出可选面板（10–180 分钟任选 + 取消定时），不再只能 15/30/60 轮换
+function openSleepSheet() {
+  var sheet = $('sleepSheet'); if (!sheet) { cycleSleepChip(); return; }
+  var tip = $('sleepSheetTip'), cb = $('sleepCancelBtn');
+  var cur = tts.sleepAt && tts.sleepAt > Date.now();
+  if (tip) tip.textContent = cur ? ('正在定时：还剩 ' + fmtSleep(tts.sleepAt - Date.now()) + '，到点自动暂停朗读') : '选多久后自动暂停朗读？';
+  if (cb) cb.classList.toggle('hidden', !cur);
+  syncTtsExtras();
+  sheet.classList.remove('hidden');
+}
+function closeSleepSheet() { var s2 = $('sleepSheet'); if (s2) s2.classList.add('hidden'); }
+function sleepPick(min) {
+  closeSleepSheet();
+  min = Math.round(+min || 0);
+  if (!min) { if (tts.sleepAt || tts.sleepTimer) clearSleepTimer(); else toast('当前没有定时', 1400); return; }
+  setSleepTimer(min);
+}
+function setFollowSec(sec, quiet) {
+  sec = Math.max(0, Math.min(15, Math.round(+sec || 0)));
+  S.followSec = sec; persist();
+  syncTtsExtras();
+  if (tts.active) restartTtsKeepPlace();
+  if (!quiet) toast(sec > 0 ? ('跟读模式：读一句停 ' + sec + ' 秒，等你跟读完再读下一句') : '已关闭跟读模式', 2400);
+}
+function toggleFollowChip() { setFollowSec((+S.followSec || 0) > 0 ? 0 : 4); }
+function restartTtsKeepPlace() {
+  if (!cur.ready) return;
+  var off = (tts.curRange && typeof tts.curRange.start === 'number') ? tts.curRange.start : cur.anchor;
+  try { Android.ttsStop(); } catch (e) {}
+  resetTtsUI();
+  startTTS(off);   // 直接重读当前位置（不靠 setTimeout：息屏朗读时定时器会被节流）
+}
+
+// ====================== 经典摘录（原名“今日法语”：每天早/午/晚三条 + 本地定时推送） ======================
+var DAILY_DEF = { enabled: true, times: [420, 720, 1140] };   // 07:00 / 12:00 / 19:00
+var DAILY_LABELS = ['早', '午', '晚'];
+var daily = { items: null, open: false, slot: 0, idx: 0, custom: false, setOpen: false, speaking: false };
+
+function dailyCfg() {
+  var c = loadJSON('ax_daily', null) || {};
+  var t = (c.times && c.times.length === 3) ? c.times.map(function (v) { return clamp(Math.round(+v || 0), 0, 1439); }) : DAILY_DEF.times.slice();
+  return { enabled: c.enabled !== false, times: t };
+}
+function dailySaveCfg(c) { saveJSON('ax_daily', { enabled: !!c.enabled, times: c.times }); }
+function dailyFmt(min) { min = ((Math.round(+min || 0) % 1440) + 1440) % 1440; return ('0' + Math.floor(min / 60)).slice(-2) + ':' + ('0' + (min % 60)).slice(-2); }
+function dailyEnsure() {
+  if (daily.items && daily.items.length) return daily.items;
+  try { var j = JSON.parse(Android.readAsset('daily.json')); daily.items = (j && j.items) || []; } catch (e) { daily.items = []; }
+  return daily.items;
+}
+function dailyCount() { return dailyEnsure().length; }
+// 与安卓 DailyPush.indexFor 相同的轮换公式：idx = (epochDay * 3 + slot) % count
+function dailyDayNum(dt) { dt = dt || new Date(); return Math.floor(Date.UTC(dt.getFullYear(), dt.getMonth(), dt.getDate()) / 86400000); }
+function dailyIdxFor(slot, dt) {
+  var n = dailyCount(); if (!n) return 0;
+  var v = (dailyDayNum(dt) * 3 + (+slot || 0)) % n;
+  return v < 0 ? v + n : v;
+}
+function dailyCurSlot(dt) { dt = dt || new Date(); var m = dt.getHours() * 60 + dt.getMinutes(); return m < 720 ? 0 : (m < 1140 ? 1 : 2); }
+function dailyItem() { var a = dailyEnsure(); if (!a.length) return null; return a[((daily.idx % a.length) + a.length) % a.length]; }
+function dailySyncNative() {
+  var c = dailyCfg();
+  if (window.Android && Android.setDailyPush) { try { Android.setDailyPush(!!c.enabled, c.times.join(',')); } catch (e) {} }
+}
+function dailyNativeState() {
+  try { if (window.Android && Android.getDailyPush) return JSON.parse(Android.getDailyPush() || '{}') || {}; } catch (e) {}
+  return {};
+}
+function dailyInit() {
+  dailyEnsure();
+  dailySyncNative();   // 每次启动同步一次：升级后首次启动就自动排好三个每日闹钟
+  renderDailyCard();
+  dailySyncSetUI();
+  var launch = '';
+  try { if (window.Android && Android.getDailyLaunch) launch = Android.getDailyLaunch() || ''; } catch (e) {}
+  if (launch) { try { var p = JSON.parse(launch); openDaily(p.slot, typeof p.idx === 'number' ? p.idx : undefined); } catch (e) {} }
+}
+function dailySlotOfNow() { return dailyCurSlot(); }
+function renderDailyCard() {
+  var card = $('dailyCard'); if (!card) return;
+  var a = dailyEnsure(); if (!a.length) { card.classList.add('hidden'); return; }
+  var c = dailyCfg(), slot = dailySlotOfNow(), it = a[dailyIdxFor(slot)];
+  card.classList.remove('hidden');
+  $('dcSlot').textContent = DAILY_LABELS[slot] + ' · ' + dailyFmt(c.times[slot]);
+  $('dcText').textContent = it.t;
+  $('dcSrc').textContent = '—— ' + it.s;
+}
+function openDaily(slot, idxOverride) {
+  var a = dailyEnsure(); if (!a.length) { toast('经典摘录数据未找到', 1800); return; }
+  var c = dailyCfg();
+  if (slot === undefined || slot === null || slot === '' || isNaN(+slot)) slot = dailyCurSlot();
+  slot = clamp(+slot, 0, 2);
+  var idx = (typeof idxOverride === 'number' && idxOverride >= 0 && idxOverride < a.length) ? idxOverride : dailyIdxFor(slot);
+  daily.slot = slot; daily.idx = idx; daily.custom = (idx !== dailyIdxFor(slot));
+  daily.open = true;
+  $('dailyModal').classList.remove('hidden');
+  dailyRender();
+  dailySyncSetUI();
+}
+function closeDaily() {
+  if (ask.speaking) stopPlainSpeech();
+  daily.open = false;
+  $('dailyModal').classList.add('hidden');
+  renderDailyCard();
+}
+function dailyRender() {
+  var a = dailyEnsure(); if (!a.length) return;
+  var it = a[((daily.idx % a.length) + a.length) % a.length];
+  var c = dailyCfg(), dl = diaryDateLines();
+  $('dailyDate').textContent = dl.d1 + (dl.d2 ? ' · ' + dl.d2 : '');
+  var tabs = $('dailyTabs').querySelectorAll('.dtab');
+  [].forEach.call(tabs, function (b) {
+    var s = +b.getAttribute('data-slot');
+    b.classList.toggle('active', s === daily.slot);
+    b.textContent = DAILY_LABELS[s] + ' · ' + dailyFmt(c.times[s]);
+  });
+  $('dailyTheme').textContent = it.th || '摘录';
+  $('dailyText').textContent = it.t;
+  $('dailySrc').textContent = '—— ' + it.s;
+  $('dailyCount').textContent = daily.custom ? ('正在看第 ' + (daily.idx + 1) + ' / ' + a.length + ' 条（' + (it.th || '') + '）· 点上面标签回到今天') : ('今日经典摘录（' + DAILY_LABELS[daily.slot] + '）· 第 ' + (daily.idx + 1) + ' / ' + a.length + ' 条');
+  dailySyncSpeakBtn();
+}
+function dailySyncSpeakBtn() {
+  var b = $('dailySpeakBtn'); if (!b) return;
+  var on = !!ask.speaking;
+  b.textContent = on ? '⏸ 停' : '🔊 听';
+  b.classList.toggle('on', on);
+}
+function dailyTab(slot) {
+  var a = dailyEnsure(); if (!a.length) return;
+  if (ask.speaking) stopPlainSpeech();
+  slot = clamp(+slot || 0, 0, 2);
+  daily.slot = slot; daily.idx = dailyIdxFor(slot); daily.custom = false;
+  dailyRender();
+}
+function dailyStep(d) {
+  var a = dailyEnsure(); if (!a.length) return;
+  if (ask.speaking) stopPlainSpeech();
+  daily.idx = ((daily.idx + d) % a.length + a.length) % a.length; daily.custom = true;
+  dailyRender();
+}
+function dailyNext() { dailyStep(1); }
+function dailyPrev() { dailyStep(-1); }
+function dailyRandom() {
+  var a = dailyEnsure(); if (!a.length) return;
+  if (ask.speaking) stopPlainSpeech();
+  var n = a.length, j = daily.idx;
+  for (var k = 0; k < 8 && j === daily.idx; k++) j = Math.floor(Math.random() * n);
+  if (j === daily.idx) j = (daily.idx + 1 + Math.floor(Math.random() * Math.max(1, n - 1))) % n;
+  daily.idx = j; daily.custom = true; dailyRender();
+}
+function dailyReadText(it) { return it.t + '　' + String(it.s || '').replace(/[《》]/g, '').replace(/·/g, '，'); }
+function dailySpeak() {
+  var it = dailyItem(); if (!it) return;
+  if (ask.speaking) { stopPlainSpeech(); return; }
+  if (window.Android && Android.speakPlain) { try { Android.speakPlain(dailyReadText(it), S.ttsRate); } catch (e) {} }
+  else toast('当前环境不支持语音朗读', 1600);
+  setTimeout(dailySyncSpeakBtn, 60);
+}
+function dailyCopy() {
+  var it = dailyItem(); if (!it) return;
+  var txt = it.t + '\n—— ' + it.s;
+  if (window.Android && Android.copyText) { copyOut(txt); toast('已复制', 1200); }
+  else toast('已复制', 1200);
+}
+function dailyDiarySource(it) {
+  // 日签出处模板是「—— 摘自《书名 · 篇名》」，这里把总集出处去掉书名号、统一间隔号
+  return String(it.s || '').replace(/[《》]/g, '').replace(/\s*·\s*/g, ' · ').replace(/\s+/g, ' ').trim();
+}
+function dailyDiary() {
+  var it = dailyItem(); if (!it) return;
+  if (!daily.open) openDaily(dailyCurSlot(), daily.idx >= 0 ? daily.idx : undefined);
+  openDiaryModal({ text: it.t, source: dailyDiarySource(it), bookId: it.b, chapter: it.c });
+  toast('已按这条经典摘录生成日签', 1800);
+}
+function dailyNormText(s) { return String(s || '').replace(/[\s\u3000，。、；：！？!?：:“”‘’「」『』（）()《》〈〉【】·.,;:~…—\-─]/g, ''); }
+function dailyFindInChapter(text, ci) {
+  var c = cur.book && cur.book.chapters[ci]; if (!c) return null;
+  var nt = dailyNormText(text); if (!nt) return null;
+  var blocks = c._blocks || [];
+  for (var i = 0; i < blocks.length; i++) {
+    var j = blocks[i].x.indexOf(text);
+    if (j >= 0) return { s: blocks[i].s + j, e: blocks[i].s + j + text.length };
+  }
+  for (var k = 0; k < blocks.length; k++) {
+    var bx = blocks[k].x, jj = dailyNormText(bx).indexOf(nt);
+    if (jj < 0) continue;
+    var cnt = 0, s0 = -1, e0 = -1;
+    for (var p = 0; p < bx.length; p++) {
+      if (dailyNormText(bx.charAt(p))) {
+        if (cnt === jj && s0 < 0) s0 = p;
+        cnt++;
+        if (cnt === jj + nt.length) { e0 = p + 1; break; }
+      }
+    }
+    if (s0 >= 0 && e0 > s0) return { s: blocks[k].s + s0, e: blocks[k].s + e0 };
+  }
+  return null;
+}
+function dailyJump() {
+  var it = dailyItem(); if (!it) return;
+  if (!it.b) { toast('这条经典摘录没有可跳转的原文', 1800); return; }
+  if (ask.speaking) stopPlainSpeech();
+  closeDaily();
+  if (tts.active) stopTts();
+  clearSelectionOnly();
+  if (!cur.book || cur.bookId !== it.b || $('reader').classList.contains('hidden')) openBook(it.b, false);
+  var b = cur.book; if (!b) return;
+  var ci = clamp(it.c || 0, 0, b.chapters.length - 1);
+  loadChapter(ci, { page: 0 });
+  var off = dailyFindInChapter(it.t, ci);
+  if (off) {
+    // 直接定位到该句所在页（避免从第 1 页长距离翻页动画），再高亮选中
+    loadChapter(ci, { offset: off.s });
+    enterCustomSel(off.s, off.e, pageOfOffset(off.s));
+    toast('已定位到原文（可听、可复制、可做日签）', 2200);
+  } else {
+    toast('已打开出处所在篇：' + cur.chapterTitle, 1800);
+  }
+  saveLast();
+  syncVoiceFab();
+}
+function dailySyncSetUI() {
+  var c = dailyCfg();
+  var btn = $('dailyOnBtn'); if (!btn) return;
+  btn.textContent = c.enabled ? '开' : '关'; btn.classList.toggle('off', !c.enabled);
+  for (var i = 0; i < 3; i++) { var e = $('dailyT' + i); if (e) e.textContent = dailyFmt(c.times[i]); }
+  var note = $('dailyStateNote');
+  if (!note) return;
+  if (!window.Android || !Android.setDailyPush) { note.textContent = '（网页版不支持本地定时推送；打开网页即见经典摘录）'; return; }
+  var st = dailyNativeState();
+  if (st.web) { note.textContent = '（网页版不支持本地定时推送；打开网页即见经典摘录）'; return; }
+  if (!c.enabled) { note.textContent = '（已关闭）'; return; }
+  if (st.notifOn === false) { note.textContent = '（通知权限被关闭了，请点下面「通知权限设置」打开）'; return; }
+  if (st.exact === false) { note.textContent = '（系统未允许精确闹钟，推送可能晚几分钟）'; return; }
+  note.textContent = '（已开启 · 到点推送）';
+}
+function toggleDailySet() {
+  daily.setOpen = !daily.setOpen;
+  var b = $('dailySetBody'); if (b) b.classList.toggle('hidden', !daily.setOpen);
+  var a = $('dailySetArrow'); if (a) a.textContent = daily.setOpen ? '▴' : '▾';
+  if (daily.setOpen) dailySyncSetUI();
+}
+function dailyToggle() {
+  if (dailyNativeState().web) { toast('网页版不支持本地定时推送；打开网页即见经典摘录', 2600); return; }
+  var c = dailyCfg(); c.enabled = !c.enabled; dailySaveCfg(c);
+  dailySyncNative(); dailySyncSetUI(); dailyRender();
+  toast(c.enabled ? ('已开启每日推送：早 ' + dailyFmt(c.times[0]) + ' · 午 ' + dailyFmt(c.times[1]) + ' · 晚 ' + dailyFmt(c.times[2])) : '已关闭每日推送', 2400);
+}
+function dailyPickTime(slot) {
+  var c = dailyCfg(); slot = clamp(+slot || 0, 0, 2);
+  if (window.Android && Android.pickTime) { try { Android.pickTime(c.times[slot], slot); return; } catch (e) {} }
+  toast('当前环境不支持修改时间', 1600);
+}
+function onDailyTimePicked(p) {
+  if (!p) return;
+  var slot = clamp(+p.slot || 0, 0, 2), m = clamp(Math.round(+p.minutes || 0), 0, 1439);
+  var c = dailyCfg(); c.times[slot] = m; dailySaveCfg(c);
+  dailySyncNative(); dailySyncSetUI(); dailyRender(); renderDailyCard();
+  toast('已把「' + DAILY_LABELS[slot] + '」的推送时间改为 ' + dailyFmt(m), 2000);
+}
+function dailyTest() {
+  var it = dailyItem(); if (!it) return;
+  if (!window.Android || !Android.testDailyNotification) { toast('当前环境不支持发送通知', 1600); return; }
+  var st = dailyNativeState();
+  if (st.web) { toast('网页版不能发系统通知；可以点「做日签」把这一句分享出去', 2600); return; }
+  if (st.notifOn === false) { toast('通知权限被关闭了，请先点「通知权限设置」允许通知', 2800); return; }
+  try { Android.testDailyNotification(daily.slot, daily.idx); toast('已发一条测试通知，请下拉通知栏查看', 2200); } catch (e) {}
+}
+function dailyOpenNotifSettings() {
+  if (window.Android && Android.openAppNotificationSettings) { try { Android.openAppNotificationSettings(); } catch (e) {} }
+  else toast('当前环境不支持', 1500);
+}
+
+// ====================== 悬浮语音按钮显隐 ======================
+function syncVoiceFab() {
+  var f = $('voiceFab'); if (!f) return;
+  var hide = $('reader').classList.contains('hidden') || barsHidden || tts.active ||
+    !$('audioBar').classList.contains('hidden') || !$('audioMini').classList.contains('hidden') || (sel && sel.custom);
+  f.classList.toggle('hidden', !!hide);
+}
+
 // ====================== 事件绑定 ======================
 document.addEventListener('DOMContentLoaded', function () {
   $('pageArea').addEventListener('click', onContentClick);
@@ -2523,6 +5851,7 @@ document.addEventListener('DOMContentLoaded', function () {
   dpBind();
   document.addEventListener('selectionchange', function () { if (cur.ready) onSelectionMaybeChanged(); });
   var shh = $('selHandle'); if (shh) shh.addEventListener('pointerdown', onSelLayerDown);
+  var shs = $('selHandleStart'); if (shs) shs.addEventListener('pointerdown', onSelLayerDown);
   $('pageArea').addEventListener('scroll', function () {
     if (S.turn === 'scroll' && cur.ready) {
       var area = $('pageArea');
@@ -2546,7 +5875,8 @@ window.App = {
   openToc: openToc, jumpChapter: jumpChapter, closePanels: closePanels,
   // 搜索
   openSearch: openSearch, closeSearch: closeSearch, setSearchScope: setSearchScope, onSearchInput: onSearchInput, onSearchKey: onSearchKey, clearSearch: clearSearch, searchJump: searchJump,
-  onSliderInput: function (v) { if (cur.ready) setPage(+v, true, (+v) >= cur.page ? 1 : -1); },
+  onSliderInput: function (v) { if (cur.ready) { if (tts.active) tts.holdFollow = true; setPage(+v, true, (+v) >= cur.page ? 1 : -1); } },
+  onSliderChange: onSliderChange, ttsSeekToPage: ttsSeekToPage,
   // 设置
   setTheme: setTheme, setFont: setFont, setFontSize: setFontSize, setLineHeight: setLineHeight, setBrightness: setBrightness, setTurn: setTurn,
   setBgCover: setBgCover, removeBgImage: removeBgImage, setDefaultRate: setDefaultRate, setTtsVoice: setTtsVoice, openTtsSettings: openTtsSettings, toggleAutoNext: toggleAutoNext, toggleRepeat: toggleRepeat,
@@ -2557,6 +5887,41 @@ window.App = {
   diarySet: diarySet, diaryOverlay: diaryOverlay, diaryPickPhoto: diaryPickPhoto, diaryShuffle: diaryShuffle, diarySave: diarySave, diaryShare: diaryShare,
   diaryPickColor: diaryPickColor, diaryResetDefaults: diaryResetDefaults, copyQQ: copyQQ,
   selAction: selAction, setSelColor: setSelColor, selExtend: selExtend,
+  openVoiceSel: openVoiceSel, closeVoiceSel: closeVoiceSel, minVoiceSel: minVoiceSel, voiceSay: voiceSay, voiceSayAll: function () { voiceSay('all'); }, vselInputSync: vselInputSync, voiceSelectGo: voiceSelectGo, voiceSelectPageEnd: voiceSelectPageEnd, clearVoiceArm: clearVoiceArm,
+  _vselState: function () { return { listening: !!vselListen.active, target: vselListen.target, phase: vselListen.phase, partial: vselListen.partial, from: voiceSel.from, to: voiceSel.to, armed: !!voiceSel.armed, fromPos: voiceSel.fromPos ? { s: voiceSel.fromPos.s, e: voiceSel.fromPos.e, ch: voiceSel.fromPos.ch, book: voiceSel.fromPos.book, text: voiceSel.fromPos.text } : null }; },
+  _vselPage: function () { var pg = vselPageRange(); return { page: cur.page, pages: cur.pages, s: pg ? pg.s : 0, e: pg ? pg.e : 0, turn: S ? S.turn : '' }; },
+  _vselFind: function (phrase, fromNorm) { var info = normInfo(chapterTextAll()); return fuzzyFind(info, phrase, fromNorm || 0); },
+  toggleVselMore: toggleVselMore, asstTab: asstTab,
+  assistantSay: assistantSay, assistantChip: assistantChip, assistantRunInput: assistantRunInput, assistantRun: assistantRun, asstToggleCont: asstToggleCont,
+  _asstState: function () { return { open: asst.open, tab: asst.tab, cont: asst.cont, listening: asst.listening, phase: asst.phase, lastRaw: asst.lastRaw, lastReply: asst.lastReply, pausedTts: asst.pausedTts, relisten: !!asst.relistenTimer, relistenAfterReply: asst.relistenAfterReply, stopByUser: !!asst.stopByUser, vol: asstVolGet() }; },
+  askStart: askStart, askRun: askRun, closeAsk: closeAsk, askInputGo: askInputGo, askSay: askSay, askHot: askHot, askSpeak: askSpeak, askJump: askJump,
+  setSleepTimer: setSleepTimer, clearSleepTimer: clearSleepTimer, cycleSleepChip: cycleSleepChip, openSleepSheet: openSleepSheet, closeSleepSheet: closeSleepSheet, sleepPick: sleepPick, setFollowSec: setFollowSec, toggleFollowChip: toggleFollowChip,
+  setLang: setLang, _langState: function () { var cur = langCur(); return { lang: cur, langs: LANGS.map(function (l) { return { id: l.id, name: l.name, ready: !!l.ready }; }) }; },
+  toggleFold: toggleFold, setFoldDefault: setFoldDefault,
+  setAnWake: setAnWake, toggleAnOnline: toggleAnOnline,
+  _wakeState: function () { return { on: !!(S && S.wakeOn !== false), online: !!(S && S.anOnline), active: !!wake.active, fg: appFg, lastHit: wake.lastHit, open: !!asst.open, listening: !!asst.listening, wakePending: !!asst.wakeListenPending }; },
+  _wakeKick: function () { wake.retryAt = 0; wake.active = false; try { syncWake(); } catch (e) {} return !!wake.active; },
+  _wakeTick: wakeTick,
+  _wakeWant: function () { try { return wakeWant(); } catch (e) { return 'ERR:' + e; } },
+  _wakeSay: function (t) { var wp = wakeParse(t); return wp ? wp.rest : null; },
+  _ttsState: function () { return { active: !!tts.active, state: tts.state, idx: tts.idx, hold: !!tts.holdFollow, rate: tts.rate, sentences: (tts.sentences || []).length }; },
+  _agentState: function () { return { pending: agent.pending ? { type: agent.pending.type, n: (agent.pending.options || []).length } : null, lastTarget: agent.lastTarget ? { bookId: agent.lastTarget.bookId, ch: agent.lastTarget.ch, title: agent.lastTarget.title } : null, lastKind: agent.lastKind }; },
+  _agentSplit: function (t) { return agentSplit(t); },
+  _agentPendingClear: function () { agent.pending = null; },
+  _langSwitch: function (id) { setLang(id); return langCur(); },
+  _copyTry: function (text) { return assistantRun(text, false); },
+  _foldState: function () {
+    var c = cur.book && cur.book.chapters[cur.chapter];
+    var o = { has: !!(c && c.folds && c.folds.length), open: {}, blocks: cur.blocks ? cur.blocks.length : 0, total: c ? (c._blocks || []).length : 0, page: cur.page, pages: cur.pages, anchor: cur.anchor, def: S ? S.foldDefault : '' };
+    if (c && c.folds) { var st = foldState(c); c.folds.forEach(function (f) { o.open[f.id] = !!st[f.id]; }); }
+    return o;
+  },
+  // 经典摘录
+  openDaily: openDaily, closeDaily: closeDaily, dailyInit: dailyInit, dailyTab: dailyTab, dailyNext: dailyNext, dailyPrev: dailyPrev, dailyRandom: dailyRandom,
+  dailySpeak: dailySpeak, dailyCopy: dailyCopy, dailyDiary: dailyDiary, dailyJump: dailyJump,
+  toggleDailySet: toggleDailySet, dailyToggle: dailyToggle, dailyPickTime: dailyPickTime, dailyTest: dailyTest, dailyOpenNotifSettings: dailyOpenNotifSettings,
+  _dailyState: function () { var it = dailyItem(), c = dailyCfg(); return { open: daily.open, slot: daily.slot, idx: daily.idx, custom: daily.custom, n: dailyCount(), enabled: c.enabled, times: c.times, text: it ? it.t : '', src: it ? it.s : '', th: it ? it.th : '', b: it ? it.b : '', c: it ? it.c : -1, speaking: !!ask.speaking, todayIdx: [dailyIdxFor(0), dailyIdxFor(1), dailyIdxFor(2)] }; },
+  _askState: function () { return { q: ask.q, open: ask.open, n: ask.found.length, speaking: ask.speaking, idxLoaded: !!ask.docs, top: ask.found[0] ? { k: ask.found[0].k, q: ask.found[0].q, b: ask.found[0].f.b, c: ask.found[0].f.c } : null, all: ask.found.map(function (d) { return d.q; }) }; },
   _sel: function () { return sel ? { start: sel.start, end: sel.end, custom: !!sel.custom, len: sel.text.length } : null; },
   _dbg: function () {
     var out = { page: cur.page, pages: cur.pages, w: cur.pageW };
@@ -2586,7 +5951,7 @@ window.App = {
   // 朗读
   toggleTts: toggleTts, ttsToggle: ttsToggle, stopTts: stopTts, ttsPrev: ttsPrev, ttsNext: ttsNext, minTtsBar: minTtsBar, restoreTtsBar: restoreTtsBar, onTtsRateInput: onTtsRateInput, onTtsRateChange: onTtsRateChange,
   // 系统
-  nativeEvent: nativeEvent, onAppPause: onAppPause
+  nativeEvent: nativeEvent, onAppPause: onAppPause, onAppResume: onAppResume
 };
 // 兼容 HTML 里 onclick="App.openBook" 直接传入
 })();
