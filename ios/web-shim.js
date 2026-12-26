@@ -5,7 +5,7 @@
  */
 (function () {
   'use strict';
-  var VER_CODE = 47, VER_NAME = '1.11.11';
+  var VER_CODE = 51, VER_NAME = '1.11.15';
 
   function fire(ev, payload) {
     try { if (window.App && App.nativeEvent) App.nativeEvent(ev, payload); } catch (e) {}
@@ -337,6 +337,7 @@
     pickImage: function () { pickImageFile(function (d) { fire('bgImage', { data: d }); }); },
     pickDiaryImage: function () { pickImageFile(function (d) { fire('diaryImage', { data: d }); }); },
     saveDiaryImage: saveDiaryImage,
+    setAsrLang: function () {},
     checkUpdate: checkUpdate
   };
   var k;

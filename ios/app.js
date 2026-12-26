@@ -36,7 +36,7 @@ var AUDIO_BOOKS = {
 var BG_DEFAULT = 'img_bg_default.jpg'; // 内置默认背景图（可在设置里更换或移除）
 var audio = { idx: 0, state: 'idle', active: false, title: '', baseSub: '', min: false };
 var DEFAULT_SETTINGS = { theme: 'green', fontSize: 20, lineHeight: 1.8, font: 'serif', brightness: 100,
-  turn: 'slide', bgImage: null, bgRemoved: false, bgCover: 65, ttsRate: 0, ttsVoice: 'system', autoNext: true, repeatOne: false, audioLoop: false, selColor: 'yellow', battAsked: false, followSec: 0, foldDefault: 'closed', wakeOn: true, anOnline: false };
+  turn: 'slide', bgImage: null, bgRemoved: false, bgCover: 65, ttsRate: 0, ttsVoice: 'system', autoNext: true, repeatOne: false, audioLoop: false, selColor: 'yellow', battAsked: false, followSec: 0, foldDefault: 'closed', wakeOn: true, anOnline: false, asrLang: 'zh-CN' };
 var COLORS = ['yellow', 'green', 'blue', 'pink', 'purple'];
 var TAG_PRESET = ['重点', '疑惑', '心得', '可背诵', '修行', '知见'];
 var PAD = 20; // 与 CSS #pageArea 左右内边距一致
@@ -94,11 +94,13 @@ window.onload = function () {
   if (S.ttsVoice !== 'yunyang' && S.ttsVoice !== 'system') S.ttsVoice = 'system';
   if (S.foldDefault !== 'open') S.foldDefault = 'closed';
   S.wakeOn = (S.wakeOn !== false); S.anOnline = !!S.anOnline;
+  if (S.asrLang !== 'yue-Hant-HK' && S.asrLang !== 'zh-TW') S.asrLang = 'zh-CN';
   // 1.8.6 曾把默认语速误设为 -45%，老存档里可能留了该值；还原为 0%（之后手动调整仍会保存）
   if (raw.ttsRate === -45) S.ttsRate = 0;
   // 旧版本存档没有 bgRemoved 标记：没自定义过图片的用户也启用内置默认背景图（遮盖度同时用新默认值）
   if (raw.bgRemoved === undefined && !raw.bgImage) { S.bgRemoved = false; S.bgCover = DEFAULT_SETTINGS.bgCover; }
   applySettings();
+  try { forceUpdateCheckSaved(); } catch (e) {}
   var afterCatalog = function () {
     try {
       catalog = JSON.parse(Android.readAsset('catalog.json')) || [];
@@ -121,6 +123,7 @@ window.onload = function () {
     setTimeout(function () {
       try {
         if (S.anOnline && window.Android && Android.anOnline) Android.anOnline(true);
+        syncAsrLang();
         syncWake();
       } catch (e) {}
     }, 1200);
@@ -643,7 +646,7 @@ function layout() {
   if (!cur.ready) return;
   if (S.turn === 'scroll') {
     area.classList.add('scrollmode'); content.classList.add('scrollmode');
-    content.style.transform = ''; content.style.transition = ''; content.style.opacity = ''; content.style.height = ''; content.style.width = ''; content.style.columnWidth = ''; content.style.columnFill = '';
+    content.style.transform = ''; content.style.left = ''; content.style.transition = ''; content.style.opacity = ''; content.style.height = ''; content.style.width = ''; content.style.columnWidth = ''; content.style.columnFill = '';
     var ph = area.clientHeight || 1;
     cur.pageW = content.clientWidth; cur.pageH = ph;
     cur.pages = Math.max(1, Math.ceil((content.scrollHeight + 2) / ph));
@@ -656,8 +659,10 @@ function layout() {
   content.style.transition = 'none'; content.style.opacity = '1'; content.style.columnFill = 'auto';
   content.style.width = innerW + 'px'; content.style.height = innerH + 'px';
   content.style.columnWidth = innerW + 'px'; content.style.columnGap = '0px';
-  // 裁剪由外层 #pageClip 负责（不随平移），这里只量总列宽
-  content.style.transform = 'translate3d(0,0,0)';
+  // 翻页位置用 left 平移（不用 transform / will-change）：整章是一条几千到两万像素宽的大合成层，
+  // Android WebView 翻页时会残留旧页画面叠在新页文字上（文字错乱）；改用 left 后只重绘可见的一页，不再错乱
+  content.style.transform = ''; content.style.transformOrigin = '';
+  content.style.left = '0px';
   void content.offsetWidth;
   var sw = content.scrollWidth;
   cur.pageW = innerW; cur.pageH = innerH;
@@ -676,21 +681,21 @@ function setPage(p, animate, dir) {
     if (tts.active) { scheduleOverlay(animate ? 420 : 60); }
     return;
   }
+  var leftTarget = (-p * cur.pageW) + 'px';
+  content.style.transform = '';
   if (!animate) {
     content.style.transition = 'none'; content.style.opacity = '1';
-    content.style.transformOrigin = '0 0';
-    content.style.transform = 'translate3d(' + (-p * cur.pageW) + 'px,0,0)';
+    content.style.left = leftTarget;
     cur.page = p; updatePageUI(); afterPageChange();
     if (tts.active) scheduleOverlay(60);
     return;
   }
   var mode = S.turn;
-  var target = 'translate3d(' + (-p * cur.pageW) + 'px,0,0)';
   if (mode === 'fade') {
     content.style.transition = 'opacity .12s linear'; content.style.opacity = '0';
     setTimeout(function () {
       if (token !== cur.animToken) return;
-      content.style.transition = 'none'; content.style.transform = target; content.style.opacity = '0';
+      content.style.transition = 'none'; content.style.left = leftTarget; content.style.opacity = '0';
       void content.offsetWidth;
       content.style.transition = 'opacity .22s ease'; content.style.opacity = '1';
       cur.page = p; updatePageUI(); afterPageChange();
@@ -699,33 +704,25 @@ function setPage(p, animate, dir) {
     return;
   }
   if (mode === 'sim') {
-    content.style.transition = 'none';
-    content.style.transform = target;
-    content.style.transformOrigin = dir > 0 ? '0% 50%' : '100% 50%';
-    try {
-      content.animate([
-        { transform: 'perspective(1300px) ' + target + ' rotateY(' + (dir > 0 ? -26 : 26) + 'deg)', opacity: 0.75 },
-        { transform: 'perspective(1300px) ' + target + ' rotateY(0deg)', opacity: 1 }
-      ], { duration: 430, easing: 'cubic-bezier(.2,.72,.3,1)' });
-    } catch (e) { content.style.transition = 'transform .3s ease'; content.style.transform = target; }
-    setTimeout(function () { if (token === cur.animToken) content.style.transformOrigin = '0 0'; }, 460);
+    // 仿真：旧版用 3D 旋转整章大图层，WebView 上容易残影/错乱；改为快速翻到新页并轻微淡入
+    content.style.transition = 'none'; content.style.left = leftTarget; content.style.opacity = '0.62';
+    void content.offsetWidth;
+    content.style.transition = 'opacity .34s cubic-bezier(.2,.72,.3,1)'; content.style.opacity = '1';
     cur.page = p; updatePageUI(); afterPageChange();
-    if (tts.active) scheduleOverlay(440);
+    if (tts.active) scheduleOverlay(380);
     return;
   }
   if (mode === 'cover') {
-    content.style.transformOrigin = '0 0';
-    content.style.transition = 'transform .42s cubic-bezier(.22,.72,.25,1)';
-    content.style.transform = target;
+    content.style.transition = 'left .42s cubic-bezier(.22,.72,.25,1)';
+    content.style.left = leftTarget;
     var edge = $('coverEdge'); if (edge) { edge.style.opacity = '0.9'; setTimeout(function () { edge.style.opacity = '0'; }, 380); }
     cur.page = p; updatePageUI(); afterPageChange();
     if (tts.active) scheduleOverlay(440);
     return;
   }
-  // slide 默认
-  content.style.transformOrigin = '0 0';
-  content.style.transition = 'transform .32s cubic-bezier(.22,.61,.36,1)';
-  content.style.transform = target;
+  // slide 默认：平移（left 过渡）
+  content.style.transition = 'left .32s cubic-bezier(.22,.61,.36,1)';
+  content.style.left = leftTarget;
   cur.page = p; updatePageUI(); afterPageChange();
   if (tts.active) scheduleOverlay(340);
 }
@@ -737,12 +734,12 @@ function scheduleSelRedrawAfterTurn() {
   selTurnTimers.forEach(function (t) { clearTimeout(t); });
   selTurnTimers = [];
   var draw = function () { if (sel && sel.custom && cur.ready) drawCustomSel(); };
-  [380, 560, 800, 1100, 1500].forEach(function (ms) { selTurnTimers.push(setTimeout(draw, ms)); });
+  [120, 320, 480, 700, 1000, 1500, 2200, 3000].forEach(function (ms) { selTurnTimers.push(setTimeout(draw, ms)); });
   var c = $('content');
   if (c && c.addEventListener) {
     var onEnd = function (e) { if (e && e.target !== c) return; c.removeEventListener('transitionend', onEnd); draw(); };
     c.addEventListener('transitionend', onEnd);
-    selTurnTimers.push(setTimeout(function () { c.removeEventListener('transitionend', onEnd); }, 1800));
+    selTurnTimers.push(setTimeout(function () { c.removeEventListener('transitionend', onEnd); draw(); }, 3200));
   }
 }
 function afterPageChange() {
@@ -1005,9 +1002,11 @@ function deleteAnnotation(id) {
 }
 
 // ====================== 选中文字工具条 ======================
-var lastToolbarTouch = 0;
+var lastToolbarTouch = 0, evalSelTimer = 0, lastConvSig = '';
 function onSelectionMaybeChanged() {
-  setTimeout(evaluateSelection, 60);
+  // 等选区稳定下来（长按/拖动过程中系统会连续发很多次 selectionchange），停下约 0.18 秒再处理
+  clearTimeout(evalSelTimer);
+  evalSelTimer = setTimeout(evaluateSelection, 180);
 }
 function evaluateSelection() {
   // 正在拖动手柄：浏览器偶尔会冒出一条原生 selectionchange，此时绝不能清掉自绘选区
@@ -1019,7 +1018,6 @@ function evaluateSelection() {
     if (sel && sel.custom) return; // 自绘选区模式不依赖原生选区
     hideSel(); return;
   }
-  if (sel && sel.custom) { clearSelectionOnly(); }
   var range = selection.getRangeAt(0);
   var content = $('content');
   if (!content.contains(range.commonAncestorContainer) && !(range.startContainer === content || range.endContainer === content)) { hideSel(); return; }
@@ -1028,10 +1026,13 @@ function evaluateSelection() {
   if (a == null || b == null || b <= a) { hideSel(); return; }
   var text = range.toString().replace(/\s+/g, '');
   if (!text) { hideSel(); return; }
+  // 系统自带的长按选区（原生手柄）在多栏排版里会把末端手柄画到页顶/错位、拖到页末还乱跳 →
+  // 一检测到就换成自绘选区：高亮、起点/末端两个圆形手柄都由文字矩形自己算位置，跨页沿用同一套。
+  var sig = a + ':' + b;
+  if (sel && sel.custom && sig === lastConvSig) return;   // 清掉原生选区后系统补发的同一条 selectionchange，忽略
+  lastConvSig = sig;
   // 不自动翻页：选到本页最后一个字时只提示「下一页 ▸」，由用户点一下才翻（一次只翻一页）
-  extAnchor = null;
-  sel = { start: a, end: b, text: range.toString() };
-  showSelToolbar(range);
+  enterCustomSel(a, b, cur.page);
 }
 function offsetInContent(node, off, isEnd) {
   var el = node.nodeType === 1 ? node : node.parentElement;
@@ -1112,16 +1113,29 @@ function pointPageIdx(off) {
   var cr = $('content').getBoundingClientRect();
   return Math.floor((q.left - cr.left + 2) / (cur.pageW || 1));
 }
-// 第 p 页最后一个可见字的偏移 + 1（拖选自动翻页用）
+// 第 p 页最后一个可见字的偏移 + 1（选段跨页 / 拖动翻页用）
 function pageEndOffsetAt(p) {
   if (S.turn === 'scroll') return pageEndOffset(p);
   var bs = cur.blocks; if (!bs.length) return 0;
   var lastE = bs[bs.length - 1].e;
-  if (p >= cur.pages - 1) return lastE;   // 最后一页直接到章末（末行行末的插入点 rect 可能越出列宽，二分会少算几个字）
-  var lo = 0, hi = lastE - 1, ans = 0;
-  while (lo <= hi) {
-    var mid = (lo + hi) >> 1;
-    if (pointPageIdx(mid) <= p) { ans = mid + 1; lo = mid + 1; } else hi = mid - 1;
+  if (p >= cur.pages - 1) return lastE;   // 最后一页直接到章末
+  var cr = $('content').getBoundingClientRect(), pw = cur.pageW || 1;
+  var ans = 0;
+  for (var i = 0; i < bs.length; i++) {
+    var el = contentEl(i); if (!el) continue;
+    var r = el.getBoundingClientRect();
+    var colL = Math.round((r.left - cr.left) / pw);
+    var colR = Math.max(colL, Math.round((r.right - cr.left - 0.5) / pw) - 1);
+    if (colL > p) break;                           // 后面的块都在下一页
+    if (colR <= p) { ans = bs[i].e; continue; }    // 整块落在本页或更前
+    // 这个块跨列：只在块内二分找最后一个属于第 p 页的字（避免整章二分被个别字的位置误差带偏）
+    var bl = bs[i], lo = bl.s, hi = bl.e - 1, best = bl.s;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      if (pointPageIdx(mid) <= p) { best = mid + 1; lo = mid + 1; } else hi = mid - 1;
+    }
+    ans = best;
+    break;
   }
   return ans;
 }
@@ -1172,18 +1186,39 @@ function positionSelToolbarPinned() {
   }
   [].forEach.call($('selColors').children, function (d, i) { d.classList.toggle('active', COLORS[i] === (S.selColor || 'yellow')); });
 }
+function rectAtCharOffLoose(off) {
+  // 兜底定位：不要求整落在裁剪框内，只要和页面区域有交集就算（列尾/页边取整导致 rectAtCharOff 取不到时用）
+  if (off < 0 || off >= cur.blocks[cur.blocks.length - 1].e) return null;
+  var r = makeRange(off, off + 1); if (!r) return null;
+  var rects = r.getClientRects(); if (!rects.length) return null;
+  var area = $('pageArea').getBoundingClientRect();
+  for (var i = 0; i < rects.length; i++) {
+    var q = rects[i]; if (q.width < 1 || q.height < 1) continue;
+    if (q.right > area.left + 2 && q.left < area.right - 2 && q.bottom > area.top + 2 && q.top < area.bottom - 2) {
+      return { left: Math.max(q.left, area.left), right: Math.min(q.right, area.right), top: q.top, bottom: q.bottom };
+    }
+  }
+  return null;
+}
 function selHandleRect(off) {
   // 手柄定位：off 处字符在本页看不见（列尾空白/跨列边界）时往前找，保证手柄始终落在可见的选区末端附近
-  for (var k = 0; k < 10 && off >= 0; k++, off--) {
+  var o0 = off;
+  for (var k = 0; k < 14 && off >= 0; k++, off--) {
     var q = rectAtCharOff(off);
     if (q) return q;
+  }
+  if (S.turn !== 'scroll') {
+    for (var k2 = 0; k2 < 6 && o0 - k2 >= 0; k2++) {
+      var q2 = rectAtCharOffLoose(o0 - k2);
+      if (q2) return q2;
+    }
   }
   return null;
 }
 function hideSelHandle() { var hd = $('selHandle'); if (hd) hd.style.display = 'none'; var hs = $('selHandleStart'); if (hs) hs.style.display = 'none'; }
 function drawCustomSel() {
   var layer = $('selLayer'); if (!layer) return;
-  var hd = $('selHandle'), hs = $('selHandleStart');
+  var hd = $('selHandle'), hs = $('selHandleStart'), tb = $('selToolbar');
   if (!sel || !sel.custom || !cur.ready) { layer.innerHTML = ''; if (hd) hd.style.display = 'none'; if (hs) hs.style.display = 'none'; return; }
   var r = makeRange(sel.start, sel.end);
   if (!r) { if (hd) hd.style.display = 'none'; if (hs) hs.style.display = 'none'; return; } // 一时量不出来：保留上次高亮，不清空
@@ -1193,7 +1228,7 @@ function drawCustomSel() {
   var R = S.turn === 'scroll' ? area.right : Math.min(area.right, clip.right);
   var T = S.turn === 'scroll' ? area.top : Math.max(area.top, clip.top);
   var B = S.turn === 'scroll' ? area.bottom : Math.min(area.bottom, clip.bottom);
-  var rects = r.getClientRects();
+  var rects = r.getClientRects(), anyHl = false;
   for (var i = 0; i < rects.length; i++) {
     var q = rects[i]; if (q.width < 1 || q.height < 1) continue;
     var l = Math.max(q.left, L), rr = Math.min(q.right, R), t = Math.max(q.top, T), bb = Math.min(q.bottom, B);
@@ -1201,7 +1236,7 @@ function drawCustomSel() {
     var d = document.createElement('div'); d.className = 'sel-hl';
     d.style.left = (l - area.left) + 'px'; d.style.top = (t - area.top) + 'px';
     d.style.width = (rr - l) + 'px'; d.style.height = (bb - t) + 'px';
-    layer.appendChild(d);
+    layer.appendChild(d); anyHl = true;
   }
   // 手柄使用常驻节点 #selHandle（末端）/ #selHandleStart（起点），都挂在 #reader 下、不被裁剪：
   // 每次重画只改位置不重建 DOM，拖动中的 pointer capture 不会被打断
@@ -1215,15 +1250,17 @@ function drawCustomSel() {
     } else hd.style.display = 'none';
   }
   // 起点手柄（前光标）：可往上/往下拖动微调从哪个字开始；只在本页可见时显示
+  var sr = rectAtCharOff(sel.start);
   if (hs) {
-    var sr = rectAtCharOff(sel.start);
     if (sr) {
       hs.style.display = 'block';
       hs.style.left = (sr.left - rb.left + 2) + 'px';
       hs.style.top = (sr.bottom - rb.top - 10) + 'px';
     } else hs.style.display = 'none';
   }
-  positionSelToolbarPinned();
+  // 选区在当前页有可见部分（高亮或末端手柄）才显示工具条；翻走了就先藏起来，翻回来 afterPageChange 会自动重画
+  if (anyHl || er) positionSelToolbarPinned();
+  else if (tb) tb.classList.add('hidden');
   // 已经选到本页最后一个字时，「下一页 ▸」按钮闪动提示：点它翻到下一页接着选
   var eb = $('selExtendBtn');
   if (eb) {
@@ -1855,6 +1892,12 @@ function enterCustomSel(anchor, end, targetPage) {
   syncVoiceFab();
   var delay = changed ? (S.turn === 'scroll' ? 140 : 380) : 40;
   setTimeout(function () { if (sel && sel.custom) { drawCustomSel(); vibrate(6); } }, delay);
+  if (changed) {
+    // 翻页动画/布局落定后再补画几次，保证下一页的高亮与手柄一定出现（个别机型 transitionend 不触发或来得晚）
+    [700, 1200, 2000, 3000].forEach(function (ms) {
+      setTimeout(function () { if (sel && sel.custom && cur.ready) drawCustomSel(); }, ms);
+    });
+  }
 }
 function offsetFromPoint(x, y) {
   var r = null;
@@ -1971,6 +2014,10 @@ function selExtend() {
   // 点一次只翻一页：翻到下一页，并在下一页开头先保留约 12 个字，光标停在那里，可继续往下拉
   var target = cur.page + 1;
   var nextStart = pageEndOffsetAt(cur.page);
+  // 校准 nextStart 到“目标页第一个字”：个别机型列边界取整会让末尾偏移差几个字，不校准的话下一页可能整页没选中、手柄也不出来
+  var g = 0;
+  while (nextStart < lastE && pointPageIdx(nextStart) < target && g++ < 200) nextStart++;
+  while (nextStart > 0 && pointPageIdx(nextStart - 1) >= target && g++ < 400) nextStart--;
   var end = Math.min(lastE, nextStart + 12);
   if (end <= anchor) end = Math.min(lastE, anchor + 12);
   if (end <= anchor) return;
@@ -2004,13 +2051,13 @@ function showSelToolbar(range) {
   // 颜色选中态
   [].forEach.call($('selColors').children, function (d, i) { d.classList.toggle('active', COLORS[i] === (S.selColor || 'yellow')); });
 }
-function hideSel() { $('selToolbar').classList.add('hidden'); var sl = $('selLayer'); if (sl) sl.innerHTML = ''; hideSelHandle(); var rd = $('reader'); if (rd) rd.classList.remove('sel-dragging'); if (sel) { sel = null; } extAnchor = null; lastAutoEnd = -1; selDrag = null; syncVoiceFab(); }
+function hideSel() { $('selToolbar').classList.add('hidden'); var sl = $('selLayer'); if (sl) sl.innerHTML = ''; hideSelHandle(); var rd = $('reader'); if (rd) rd.classList.remove('sel-dragging'); if (sel) { sel = null; } extAnchor = null; lastAutoEnd = -1; selDrag = null; lastConvSig = ''; syncVoiceFab(); }
 function clearSelectionOnly() {
   try { window.getSelection().removeAllRanges(); } catch (e) {}
   $('selToolbar').classList.add('hidden'); var sl = $('selLayer'); if (sl) sl.innerHTML = '';
   hideSelHandle();
   var rd = $('reader'); if (rd) rd.classList.remove('sel-dragging');
-  sel = null; extAnchor = null; lastAutoEnd = -1; selDrag = null;
+  sel = null; extAnchor = null; lastAutoEnd = -1; selDrag = null; lastConvSig = '';
   syncVoiceFab();
 }
 function setSelColor(c) {
@@ -2702,6 +2749,10 @@ function nativeEvent(event, payload) {
         asst.nativeAckPending = false;
       }
       try { syncWake(); } catch (e) {}
+    } else if (event === 'asrLangFallback') {
+      // 手机语音识别不支持所选方言：原生已自动换回普通话，这里同步设置与界面
+      if (S) { S.asrLang = 'zh-CN'; persist(); try { syncAnUI(); } catch (e) {} }
+      toast('手机语音识别不支持所选方言，已自动改回普通话识别', 2800);
     } else if (event === 'speechState') {
       if (vselListen.active) vselOnState(payload && payload.state); else asstOnState(payload && payload.state);
     } else if (event === 'speechRms') {
@@ -2717,6 +2768,17 @@ function nativeEvent(event, payload) {
       // 原生完成一次更新检查后才计入节流时间：成功 3 小时内不重查，失败 10 分钟后重试（旧逻辑请求前就锁 24 小时，网络差一天都不再查）
       if (payload && payload.ok) saveJSON('ax_upd2', { t: Date.now(), ok: true });
       else saveJSON('ax_upd2', { t: Date.now(), ok: false });
+      if (payload && payload.ok) {
+        if (payload.force && payload.hasNew) {
+          // 服务端要求强制更新：记下来并全屏拦截，更新到新版之前不能使用
+          var fi = { code: +payload.versionCode || 0, name: payload.versionName || '', url: payload.url || '', notes: payload.notes || '' };
+          saveJSON(FORCE_UPD_KEY, fi);
+          forceUpdateShow(fi);
+        } else if (!payload.hasNew) {
+          try { localStorage.removeItem(FORCE_UPD_KEY); } catch (e) {}
+          var fb = $('forceUpd'); if (fb) fb.classList.add('hidden'); forceUpdInfo = null;
+        }
+      }
     }
   } catch (e) { try { toast('事件处理异常：' + e.message); } catch (x) {} }
 }
@@ -2750,6 +2812,34 @@ function handleTtsFinished(ended) {
 }
 
 // ====================== 版本更新提醒 ======================
+var FORCE_UPD_KEY = 'ax_force_upd';
+var forceUpdInfo = null;
+function curVerCode() { try { return (window.Android && Android.versionCode) ? (+Android.versionCode() || 0) : 0; } catch (e) { return 0; } }
+// 强制更新：全屏遮罩，没有关闭按钮，只能点「立即更新」去下载；保存过强制标记的每次启动都先拦截
+function forceUpdateShow(info) {
+  if (!info) return;
+  forceUpdInfo = info;
+  var box = $('forceUpd'); if (!box) return;
+  var cur = curVerCode();
+  var ver = $('fuVer');
+  if (ver) ver.textContent = '最新版本：' + (info.name || ('#' + info.code)) + (cur ? '　·　当前版本：v' + cur : '');
+  var nt = $('fuNotes'); if (nt) nt.textContent = info.notes || '';
+  box.classList.remove('hidden');
+  try { if (tts.active) stopTts(); } catch (e) {}
+}
+function forceUpdateCheckSaved() {
+  var f = loadJSON(FORCE_UPD_KEY, null);
+  if (f && f.code && f.code > curVerCode()) forceUpdateShow(f);
+}
+function forceUpdateGo() {
+  var u = (forceUpdInfo && forceUpdInfo.url) || UPDATE_URL.replace(/update\.json.*$/, 'AnXiangEbook.apk');
+  try {
+    // 安卓：让原生重新弹出强制更新框（会自动后台下载新版，下载完直接拉起安装）
+    if (window.Android && Android.startUpdateDownload) { Android.startUpdateDownload(); return; }
+    if (window.Android && Android.openUrl) Android.openUrl(u);
+    else window.location.href = u;
+  } catch (e) { try { window.location.href = u; } catch (x) {} }
+}
 var UPD_OK_GAP = 3 * 3600000;   // 检查成功后 3 小时内不重复静默检查
 var UPD_FAIL_GAP = 10 * 60000;  // 检查失败（无网/超时等）10 分钟后重试，网络恢复后能及时收到更新
 function checkUpdate(manual) {
@@ -3624,15 +3714,22 @@ function diarySet(k, v) {
   diarySyncUI(); diaryScheduleRender(k === 'scale' || k === 'text' || k === 'cols');
 }
 function diaryOverlay(v) {
-  diary.overlay = v || 'none';
-  if (diary.overlay === 'photo') { diaryPickPhoto(); return; } // 选相册图片：打开选图，选好后记为用户默认叠加图
+  v = v || 'none';
+  if (v === 'photo') {
+    // 选相册图片：先打开选图，选好后才真正切到相册图；下拉框立刻回到当前真实状态，
+    // 免得停在“相册选图”上、下次再选同一项不触发 change（以前就是这样导致选不了图）
+    diarySyncUI();
+    diaryPickPhoto();
+    return;
+  }
+  diary.overlay = v;
   diarySavePrefs();
   diarySyncUI(); diaryEnsureOverlay(function () { diaryScheduleRender(true); });
 }
 function diaryPickPhoto() {
   try {
-    if (window.Android && Android.pickDiaryImage) Android.pickDiaryImage();
-    else toast('当前环境不支持选择图片', 1500);
+    if (window.Android && Android.pickDiaryImage) { Android.pickDiaryImage(); return; }
+    toast('当前环境不支持选择图片', 1500);
   } catch (e) { toast('无法打开图片选择器', 1500); }
 }
 function diaryShuffle() {
@@ -3958,7 +4055,7 @@ function askJump(idx) {
 var BOOK_ALIASES = {
   axc1: ['安祥禅第一集', '第一集', '安祥禅一'], axc2: ['安祥禅第二集', '第二集', '安祥禅二'], axc3: ['安祥禅第三集', '第三集', '安祥禅三'],
   gc: ['观潮随笔'], jiehuo: ['耕云解惑录', '解惑录'], airen: ['爱的人生'], shujian: ['耕云书笺', '书笺'],
-  shixiu: ['安祥禅实修心要', '实修心要'], jingang: ['金刚经'], tanjing: ['六祖坛经', '坛经'], xinjing: ['心经'],
+  jingang: ['金刚经'], tanjing: ['六祖坛经', '坛经'], xinjing: ['心经'],
   dabeizhou: ['大悲咒'], xinyao: ['圆悟心要', '心要'], zhengfa: ['正法心传']
 };
 function buildBookAliases() {
@@ -4099,7 +4196,7 @@ var ASST_FIX = [
   ['音亮', '音量'], ['阴凉', '音量'], ['声因', '声音'], ['生音', '声音'],
   ['朗度', '朗读'], ['狼读', '朗读'], ['郎读', '朗读'], ['朗犊', '朗读'],
   ['解或录', '解惑录'], ['解货录', '解惑录'], ['观潮随比', '观潮随笔'], ['观潮随闭', '观潮随笔'],
-  ['实修新要', '实修心要'], ['圆悟新要', '圆悟心要'], ['正法新传', '正法心传'],
+  ['圆悟新要', '圆悟心要'], ['正法新传', '正法心传'],
   ['六组坛经', '六祖坛经'], ['六祖谈经', '六祖坛经'], ['六祖潭经', '六祖坛经'], ['坛精', '坛经'], ['檀经', '坛经'],
   ['金刚精', '金刚经'], ['大悲洲', '大悲咒'], ['大悲昼', '大悲咒'], ['大悲皱', '大悲咒'],
   ['杂阿含金', '杂阿含经'], ['跟毒', '跟读'], ['根读', '跟读'], ['日千', '日签'], ['日迁', '日签'],
@@ -4125,6 +4222,48 @@ function asstClean(raw) {
     t = t.replace(/^(?:请|麻烦|帮我|帮忙|你给我|给我|你|您|能不能|可不可以|可以|我想|我要|现在|那就|那|就|先|顺便)+/, '');
     t = t.replace(/(?:吧|呀|啊|呢|嘛|哦|哈|哟|好吗|行吗|可以吗|好不好|行不行|谢谢|谢谢你)$/, '');
   } while (t && t !== prev);
+  return t;
+}
+// ===== 方言/口音容错：按读音把听错的字猜回来（不计声调；zh/z、ch/c、sh/s、r/l、n/l、前后鼻音不分） =====
+function pyFz(s) {
+  s = String(s || '').toLowerCase();
+  if (!s) return '';
+  s = s.replace(/^zh/, 'z').replace(/^ch/, 'c').replace(/^sh/, 's');
+  s = s.replace(/^[rn]/, 'l');
+  s = s.replace(/ng$/, 'n');
+  return s;
+}
+function pySeqFz(s) {
+  s = String(s || ''); var out = [], i, v; pyCharInit();
+  for (i = 0; i < s.length; i++) { v = PY_CHAR[s.charAt(i)]; if (!v) return null; var sy = v.split('/')[1] || ''; if (!sy) return null; out.push(pyFz(sy)); }
+  return out;
+}
+var ASST_PY_CMDS = null;
+function asstPyCanon(t) {
+  // 整句短指令按读音对回标准说法（如“福至全篇”→复制全篇、“夏一夜”→下一页、“大慨问书”→打开问书、“停指”→停止）
+  t = String(t || '');
+  if (!t || t.length > 12 || !/^[\u4e00-\u9fff]+$/.test(t)) return '';
+  if (!ASST_PY_CMDS) {
+    ASST_PY_CMDS = {};
+    ['上一页', '下一页', '上一句', '下一句', '上一篇', '下一篇', '上一章', '下一章', '翻页', '停止', '暂停', '继续', '复制', '复制全篇', '复制全文', '复制这一篇', '复制这一节', '复制这一章', '复制全章', '打开', '目录', '笔记', '笔记页', '书架', '回书架', '返回书架', '搜索', '定时关闭', '跟读', '经典摘录', '日签', '做日签', '做成日签', '打开问书', '问书', '帮助', '朗读', '读这一章', '读这一篇', '读这一节', '静音', '夜间模式', '换一换', '退出', '返回', '关掉', '关闭', '读读', '打开目录', '打开笔记', '打开问书页面', '大声一点', '小声一点', '快一点', '慢一点'].forEach(function (c) {
+      var q = pySeqFz(c); if (q && q.length) ASST_PY_CMDS[q.join('|')] = c;
+    });
+  }
+  var p = pySeqFz(t); if (!p) return '';
+  return ASST_PY_CMDS[p.join('|')] || '';
+}
+var ASST_VERBS = ['打开', '复制', '拷贝', '翻到', '跳到', '朗读', '暂停', '停止', '继续', '播放', '搜索', '进入', '关闭', '取消'];
+function asstPyVerbFix(t) {
+  // 句首两字动词按读音纠错（“福至全篇”→“复制全篇”、“大慨心经”→“打开心经”）：只换动词，不改后面的书名/篇名/小节名
+  t = String(t || '');
+  if (t.length < 2) return t;
+  var pre = t.slice(0, 2);
+  if (!/^[\u4e00-\u9fff]{2}$/.test(pre)) return t;
+  var pk = pySeqFz(pre); if (!pk) return t; var key = pk.join('|');
+  for (var i = 0; i < ASST_VERBS.length; i++) {
+    var vk = pySeqFz(ASST_VERBS[i]);
+    if (vk && vk.join('|') === key) return ASST_VERBS[i] + t.slice(2);
+  }
   return t;
 }
 function asstLooksLikeQuestion(raw) {
@@ -4367,13 +4506,15 @@ function pyCharInit() {
 function pyMatch(c, py) { pyCharInit(); var v = PY_CHAR[c]; return !!v && v.indexOf('/' + py + '/') >= 0; }
 // 唤醒词「如意」：语音识别常把同音字写成“如已 / 如一 / 如义 / 如艺…” → 第二字按读音认（ru + yi）；
 // 为免把“如一盘散沙”这类句子误当唤醒词：第二字不是“意”时，后面必须断开（标点/停顿）或紧接着又是“如意”。
-var WAKE_RU = '如茹儒孺入乳辱汝褥濡蠕洳溽缛蓐薷颥铷嚅';
+// 唤醒首字“如”的同音/近音（方言口音常把 r 读成 l、y）：如茹儒孺… + 卢路陆鲁露… + 于余鱼雨语玉… + 柔揉肉…
+var WAKE_RU = '如茹儒孺入乳辱汝褥濡蠕洳溽缛蓐薷颥铷嚅卢泸炉芦庐颅轳胪舻鸬鲁卤虏橹六陆录禄碌鹿麓辘鹭露璐赂路潞于余予俞鱼渔愉榆瑜宇雨语玉遇育欲裕愈誉寓御狱浴喻谕峪钰娱愚盂虞禹芋郁柔揉糅蹂肉';
 function wakeParse(raw) {
   var s = String(raw == null ? '' : raw);
   s = s.replace(/^[\s，,。.!！?？~～…、:：]+/, '');
-  s = s.replace(/([\u4e00-\u9fff])[\s]+(?=[\u4e00-\u9fff])/g, '$1');   // “如 意” → “如意”
-  for (var pass = 0; pass < 3; pass++) {
-    var s2 = s.replace(/^(?:你好|喂|嗨|哎|诶|嗯|那个)[\s，,。.!！?？~～…、:：]*/, '');
+  s = s.replace(/^(?:ok[\s,，]*)?(?:[rly]u[\s-]*yi)(?=$|[\s，,。.!！?？~～…、:：])/i, '如意');   // 英文识别偶尔写成 ruyi / lu yi / yu yi
+  s = s.replace(/([\u4e00-\u9fff])[\s\u3000]+(?=[\u4e00-\u9fff])/g, '$1');   // “如 意” → “如意”
+  for (var pass = 0; pass < 5; pass++) {
+    var s2 = s.replace(/^(?:你好呀?|您好|喂喂|喂|嗨|嘿|hi|hello|hey|哎|诶|嗯|那个|请问|麻烦|劳驾|请|我说|叫|喊|小)[\s，,。.!！?？~～…、:：]*/i, '');
     if (s2 === s) break; s = s2;
   }
   var i = 0, n = s.length, hits = 0;
@@ -4383,12 +4524,12 @@ function wakeParse(raw) {
     if (WAKE_RU.indexOf(c1) < 0 || !pyMatch(c2, 'yi')) break;
     var strict = (c2 !== '意');
     var k = i + 2;
-    var mSuf = s.slice(k).match(/^(?:呀|啊|哦|哪|呐|嘛|吧|在吗|在不在|在么|在嘛|你好|我在|我在呢|我来了|我在这里|我在的)/);
+    var mSuf = s.slice(k).match(/^(?:呀|啊|哦|噢|喔|哪|呐|嘛|吧|呢|啦|咯|嘞|勒|哟|哈喽|儿啊|儿|在吗|在不在|在么|在嘛|你在吗|你在不在|你好|我在|我在呢|我来了|我在这里|我在的|早上好|上午好|中午好|下午好|晚上好)/);
     if (mSuf) k += mSuf[0].length;
     var p = k; while (p < n && /[\s，,。.!！?？~～…、:：]/.test(s.charAt(p))) p++;
     if (strict) {
       var linked = (p + 1 < n && WAKE_RU.indexOf(s.charAt(p)) >= 0 && pyMatch(s.charAt(p + 1), 'yi'));
-      if (p === k && !linked) break;   // 同音字后面紧接别的字 → 不是叫“如意”
+      if (p === k && !linked && p < n) break;   // 同音字后面还紧接别的字 → 不是叫“如意”；整句就是“如一 / 如已 / 卢一”也算叫如意
     }
     hits++; i = p;
     if (strict) break;   // 同音变体只认一遍，后面直接当指令
@@ -4525,6 +4666,26 @@ function toggleAnOnline() {
   if (S.anOnline) toast('如意长期在线：已开启（退出 App、息屏也会待命；通知栏常驻「如意待命中」，会更耗电）', 3000);
   else toast('已关闭如意长期在线（只在用 App 时待命）', 2200);
 }
+// 语音识别语言 / 方言（手机语音识别引擎支持与否取决于机型；不支持时原生会自动换回普通话并通知这里）
+var ASR_LANGS = [
+  { id: 'zh-CN', name: '普通话' },
+  { id: 'yue-Hant-HK', name: '粤语' },
+  { id: 'zh-TW', name: '台湾国语' }
+];
+function asrLangName(id) { for (var i = 0; i < ASR_LANGS.length; i++) if (ASR_LANGS[i].id === id) return ASR_LANGS[i].name; return '普通话'; }
+function syncAsrLang() {
+  try { if (window.Android && Android.setAsrLang && S) Android.setAsrLang(S.asrLang || 'zh-CN'); } catch (e) {}
+}
+function setAsrLang(id) {
+  var ok = false; for (var i = 0; i < ASR_LANGS.length; i++) if (ASR_LANGS[i].id === id) ok = true;
+  if (!ok) id = 'zh-CN';
+  S.asrLang = id; persist();
+  syncAsrLang();
+  // 切换识别语言后：正在待命的用新语言重新开始听
+  try { if (wake.active) { wake.active = false; syncWake(); } } catch (e) {}
+  syncAnUI();
+  toast('语音识别语言：' + asrLangName(id) + (id === 'zh-CN' ? '（带口音的普通话也会按读音猜）' : '（手机不支持时会自动换回普通话）'), 2600);
+}
 function syncAnUI() {
   if (!S) return;
   var on = S.wakeOn !== false, onl = !!S.anOnline;
@@ -4532,6 +4693,8 @@ function syncAnUI() {
   if (b1) b1.classList.toggle('active', on);
   if (b2) b2.classList.toggle('active', !on);
   if (b3) { b3.classList.toggle('active', onl); b3.textContent = '如意长期在线（息屏/后台也待命）：' + (onl ? '开' : '关'); }
+  var row = $('asrLangRow');
+  if (row) [].forEach.call(row.children, function (b) { b.classList.toggle('active', b.getAttribute('data-asr') === (S.asrLang || 'zh-CN')); });
 }
 
 function cnNum(s) {
@@ -4772,16 +4935,117 @@ function parseAsstCopy(t) {
   if (!obj || /^(?:这一?篇|本篇|当前篇|当前这一篇|当前|这一?章|本章|这一本|整篇|整章|全章|全篇|全文|全部|全部内容|全部文字)$/.test(obj)) return { kind: 'copy_chapter' };
   // “把这段/这句/这个复制下来”不是整篇复制，交给后面的选段/未知处理
   if (/^(?:这|那|它|此)(?:段|句|段话|句话|一句|一段|个|里|儿|部分|些|截)$/.test(obj)) return null;
-  // 小节：第 N 节 / 第 N 段
-  var mN = obj.match(/^第?([0-9一二两三四五六七八九十百零〇]+)(?:个小?节|小节|节|段)$/);
+  // 小节：这一节 / 第 N 节 / 第 N 段 / 按小节标题（标题听错字按读音猜）
+  if (/^(?:这?一?个?小?章节|这?一?个?小节|这?一?节|这一?节|本节|当前小?节|当前这一?节|这个小节|这一个小节|小节|小章节)$/.test(obj)) return { kind: 'copy_section', here: true };
+  var mN = obj.match(/^第?([0-9一二两三四五六七八九十百零〇]+)(?:个)?(?:小章节|小节|节|段)$/);
   if (mN) { var sn = cnNum(mN[1]); if (sn >= 1) return { kind: 'copy_section', n: sn }; }
-  var mSN = obj.match(/^(.+?)(?:这一?个小?节|这一?节|个小?节|小节|这一?段|这段)$/);
+  var mSN = obj.match(/^(.+?)(?:这一?个小?章节|这一?个小?节|这一?个小?节|这一?小节|这一?节|那个?小章节|那个?个小?节|那个?小节|那一?节|这节|那节|小章节|小节|这一?段|这段)$/);
   if (mSN && mSN[1].trim().length >= 1) return { kind: 'copy_section', name: mSN[1].trim() };
   // 指定某一篇：第 N 篇 / 第 N 章 / 第 N 品
   var mC = obj.match(/^第?([0-9一二两三四五六七八九十百零〇]+)(?:篇|章|品|经|课|则)$/);
   if (mC) { var cn2 = cnNum(mC[1]); if (cn2 >= 1) return { kind: 'copy_named', n: cn2 }; }
   if (obj.length < 2) return null;
   return { kind: 'copy_named', name: obj };
+}
+
+// ====================== 篇内小章节（小节）：语音打开 / 复制，听错字按读音猜 ======================
+var SEC_ALL = null;
+function secHeadingOffset(c, sec) {
+  var bs = c._blocks || c.blocks || [], bl = bs[sec.s];
+  return bl ? (bl.s || 0) : 0;
+}
+function secEntriesOfChapter(bookId, ch, c) {
+  var info = chapterSectionsOf(c), out = [], seen = {};
+  info.secs.concat(info.subs).forEach(function (sec) {
+    var key = sec.s + '|' + sec.e + '|' + sec.title; if (seen[key]) return; seen[key] = 1;
+    var n = chTitleNorm(sec.title), n2 = secNorm2(sec.title) || n;
+    var py = pySeqFz(n2) || pySeqOf(n2) || [];
+    var btype = ((c._blocks || c.blocks || [])[sec.s] || {}).t || info.top;
+    out.push({ bookId: bookId, ch: ch, c: c, sec: sec, title: sec.title, n: n, n2: n2, py: py, pyF: py.map(pyFz), isSub: sec.level === 'h3', top: btype === info.top });
+  });
+  return out.filter(function (e) { return e.n2 && e.n2.length >= 1; });
+}
+function secScoreEntry(e, qn, qn2, qpy, qf) {
+  if (e.n === qn) return 1.0;
+  if (e.n2 && qn2 && e.n2 === qn2 && qn2.length >= 2) return 0.98;
+  var sc = 0;
+  if (qn2.length >= 2 && e.n2.indexOf(qn2) >= 0) sc = 0.86;
+  else if (e.n2.length >= 2 && qn2.indexOf(e.n2) >= 0 && qn2.length - e.n2.length <= 2) sc = 0.8;
+  var L = qpy ? qpy.length : 0;
+  if (L >= 2 && e.py && e.py.length === L) {
+    var eq = true, eqF = true;
+    for (var k = 0; k < L; k++) { if (e.py[k] !== qpy[k]) eq = false; if (e.pyF[k] !== qf[k]) eqF = false; }
+    if (eq) return Math.max(sc, 0.94);
+    if (eqF) return Math.max(sc, 0.9);
+  }
+  if (L >= 2 && e.py && e.py.length >= L) {
+    var r = agentPyScore(qpy, e.py); if (r >= 0.8) sc = Math.max(sc, 0.62 + r * 0.24);
+    else { var r2 = agentPyScore(qf, e.pyF); if (r2 >= 0.8) sc = Math.max(sc, 0.58 + r2 * 0.24); }
+  }
+  return sc;
+}
+function secAllEntries() {
+  if (SEC_ALL) return SEC_ALL;
+  SEC_ALL = [];
+  catalog.forEach(function (b) {
+    var bk; try { bk = getBookCached(b.id); } catch (e) { return; }
+    (bk.chapters || []).forEach(function (c, i) { SEC_ALL = SEC_ALL.concat(secEntriesOfChapter(b.id, i, c)); });
+  });
+  return SEC_ALL;
+}
+function findSectionForVoice(name, opts) {
+  // 找篇内小节：当前这一篇 → 当前这本书 → 所有书；先按字面，找不到/字不对按读音猜（错别字、口音都行）
+  opts = opts || {};
+  var raw = String(name || '').replace(/^[《》「」『』\s]+|[《》「」『』\s]+$/g, '');
+  var pre = asstStripBookPrefix(raw);
+  var bookIdHint = opts.bookId || pre.bookId || null;
+  var q = pre.rest || raw;
+  q = q.replace(/^(?:的|之|里|中|内)+/, '').replace(/(?:的)?(?:这一?个小?章节|这一?个小?节|这一?小节|这一?节|那个?小章节|那个?小节|那一?节|这节|那节|小章节|小节|这一?段|这段)$/g, '').trim();
+  if (!q) return { ok: false, reply: '没听清要哪一小节' };
+  var qn = chTitleNorm(q), qn2 = secNorm2(q) || qn;
+  if (qn.length < 2) return { ok: false, reply: '没听清要哪一小节' };
+  var qpy = (pySeqFz(qn2) || pySeqOf(qn2)) || [];
+  if (!qpy.length) qpy = (pySeqFz(qn) || pySeqOf(qn) || []);
+  var qf = qpy.map(pyFz);
+  var minSc = opts.minScore || 0.8, scopes = [];
+  if (opts.onlyCurrent) {
+    if (cur.book && cur.ready) scopes.push({ list: secEntriesOfChapter(cur.bookId, cur.chapter, cur.book.chapters[cur.chapter]), bonus: 0 });
+  } else if (bookIdHint) {
+    var bb = null; try { bb = getBookCached(bookIdHint); } catch (e) {}
+    if (bb) {
+      var blist = [];
+      bb.chapters.forEach(function (c, i) { blist = blist.concat(secEntriesOfChapter(bookIdHint, i, c)); });
+      scopes.push({ list: blist, bonus: 0 });
+    }
+  } else {
+    if (cur.book && cur.ready) scopes.push({ list: secEntriesOfChapter(cur.bookId, cur.chapter, cur.book.chapters[cur.chapter]), bonus: 0.04 });
+    if (cur.bookId) {
+      var cb = null; try { cb = getBookCached(cur.bookId); } catch (e) {}
+      if (cb) {
+        var clist = [];
+        cb.chapters.forEach(function (c, i) { if (i !== cur.chapter) clist = clist.concat(secEntriesOfChapter(cur.bookId, i, c)); });
+        scopes.push({ list: clist, bonus: 0.015 });
+      }
+    }
+    scopes.push({ list: secAllEntries(), bonus: 0 });
+  }
+  for (var s = 0; s < scopes.length; s++) {
+    var list = scopes[s].list, bonus = scopes[s].bonus, hits = [];
+    for (var i = 0; i < list.length; i++) {
+      var sc = secScoreEntry(list[i], qn, qn2, qpy, qf);
+      if (sc >= minSc) hits.push({ e: list[i], score: sc + bonus });
+    }
+    if (!hits.length) continue;
+    hits.sort(function (x, y) { return y.score - x.score || (x.e.n2.length - y.e.n2.length); });
+    var top = hits[0];
+    if (hits.length > 1 && (top.score - hits[1].score) < 0.025 && (top.e.ch !== hits[1].e.ch || top.e.bookId !== hits[1].e.bookId)) {
+      var names = [], seenT = {};
+      for (var h = 0; h < hits.length && names.length < 3; h++) { var nm = hits[h].e.title; if (!seenT[nm]) { seenT[nm] = 1; names.push('「' + nm + '」'); } }
+      if (names.length > 1) return { ok: false, ambiguous: true, reply: '有好几节都对得上：' + names.join('、') + '，请说得更具体些' };
+    }
+    return { ok: true, e: top.e, score: top.score };
+  }
+  return { ok: false, reply: '没找到「' + q + '」这一节' };
 }
 
 // ====================== 如意小 Agent：上下文记忆 / 复合指令 / 澄清确认 / 智能兜底 ======================
@@ -4837,9 +5101,10 @@ function agentFindChapters(name, onlyBookId) {
   return out;
 }
 function agentPyHits(q, onlyBookId) {
-  // 按读音找篇（同音/近音：一拳→义犬、永佳证道歌→永嘉证道歌…）：两字全同音 1.0，滑动相似 0.8+ → 0.6–0.9；经论原典 +0.06
+  // 按读音找篇（同音/近音：一拳→义犬、永佳证道歌→永嘉证道歌…）：两字全同音 1.0，口音近音 0.92，滑动相似 0.8+ → 0.6–0.9；经论原典 +0.06
   var nq = chTitleNorm(q); if (nq.length < 2) return [];
   var qpy = pySeqOf(nq); if (qpy.length < 2) return [];
+  var qf = qpy.map(pyFz);
   agentTitlesInit();
   var out = [];
   for (var i = 0; i < AGENT_TITLES.length; i++) {
@@ -4847,11 +5112,17 @@ function agentPyHits(q, onlyBookId) {
     var tpy = it.py; if (!tpy || tpy.length < 2) continue;
     var sc = 0;
     if (tpy.length === qpy.length) {
-      var eq = true;
-      for (var k = 0; k < qpy.length; k++) { if (!qpy[k] || qpy[k] !== tpy[k]) { eq = false; break; } }
-      if (eq) sc = 1.0;
+      var eq = true, eqF = true;
+      for (var k = 0; k < qpy.length; k++) {
+        if (!qpy[k] || qpy[k] !== tpy[k]) eq = false;
+        if (!qf[k] || qf[k] !== pyFz(tpy[k])) eqF = false;
+      }
+      if (eq) sc = 1.0; else if (eqF) sc = 0.92;
     }
-    if (!sc) { var r = agentPyScore(qpy, tpy); if (r >= 0.8) sc = 0.6 + r * 0.3; }
+    if (!sc) {
+      var r = agentPyScore(qpy, tpy); if (r >= 0.8) sc = 0.6 + r * 0.3;
+      if (!sc) { var r2 = agentPyScore(qf, tpy.map(pyFz)); if (r2 >= 0.8) sc = 0.56 + r2 * 0.28; }
+    }
     if (!sc) continue;
     if (AGENT_CLSBOOK[it.bookId]) sc += 0.06;
     out.push({ bookId: it.bookId, book: it.book, ch: it.ch, title: it.title, score: sc });
@@ -5004,6 +5275,8 @@ function agentRunSteps(steps, fromVoice, raw) {
 
 function assistantMatch(t, raw) {
   var inReader = !!(cur.book && cur.ready && !$('reader').classList.contains('hidden'));
+  // 方言/口音容错：整句短指令按读音对回标准说法；句首动词听错也按读音纠正（“福至全篇”→“复制全篇”）
+  var pc0 = asstPyCanon(t); if (pc0 && pc0 !== t) t = pc0; else t = asstPyVerbFix(t);
   // “把”字句：把声音调大一点 → 声音调大一点（把这段…/把经典摘录… 保持原句）
   if (/^(把|将)/.test(t)) {
     var t1 = t.replace(/^(把|将)/, '');
@@ -5110,13 +5383,33 @@ function assistantMatch(t, raw) {
   if (/^(打开笔记|看笔记|我的笔记|笔记|查看笔记|打开我的笔记|看看笔记|笔记呢|打开我的笔记页)$/.test(t)) return { kind: 'notes_open' };
   if (/^(回书架|返回书架|回到书架|去书架|书架|返回|退出阅读|关闭书|退出|退回书架|回到书架页|回到书目|返回书目)$/.test(t)) return { kind: 'shelf' };
 
-  // 显式问书
-  var mq = t.match(/^(问书|问一下书|问问书|书里怎么说|师父怎么说|耕云导师怎么说|导师怎么说|请开示|查书|翻书|书上怎么说|书里怎么讲|经典里怎么说)(.*)$/);
-  if (mq) return { kind: 'ask', q: mq[2] || '' };
+  // 显式问书（“打开问书 / 问书 / 我要问书 / 问书 妄念很多怎么办”）
+  var mq = t.match(/^(?:打开|进入|去|到|开|看看|看一下|显示|调出|带我去|帮我打开)?(?:问书页面|问书页|问书界面|问书|问答页面|问答页|问答|提问|问个问题|问问题|问一下书|问问书|书里怎么说|师父怎么说|耕云导师怎么说|导师怎么说|请开示|查书|翻书|书上怎么说|书里怎么讲|经典里怎么说)(?:页面|页|界面)?(.*)$/);
+  if (mq) return { kind: 'ask', q: mq[1] || '' };
+
+  // 篇内小章节：读/打开“这一节”、第 N 节、或按小节标题（“打开安祥是什么这一节”“打开第三节”；听错字按读音猜）
+  var secReadVerb = /^(读|念|朗读|听|播放)|读读|读一读|念一念|念一遍/.test(t);
+  if (/^(读|念|朗读|听|播放|打开|看|翻到)(?:这?一?个?小?节|这一?节|这?一?个小?节|本节|当前小?节|当前这一?节)$/.test(t)) return { kind: 'goto_section', here: true, wantRead: /^(读|念|朗读|听|播放)/.test(t) };
+  var msecOrd = t.match(/^(?:打开|翻开|翻到|跳到|跳转到|去|到|读读|读一读|读|念一念|念一遍|念|朗读|看|看看|听|听听|播放)?第?([0-9一二两三四五六七八九十百零〇]+)(?:个)?(?:小章节|小节|节)$/);
+  if (msecOrd) { var msn0 = cnNum(msecOrd[1]); if (msn0 >= 1) return { kind: 'goto_section', n: msn0, wantRead: secReadVerb }; }
+  var msecName = t.match(/^(打开|翻开|翻到|跳到|跳转到|去|到|读读|读一读|读|念一念|念一遍|念|朗读|看|看看|听|听听)?(.+?)(?:这一?个小?章节|这一?个小?节|这一?个小?节|这一?小节|这一?节|那个?小章节|那个?个小?节|那个?小节|那一?节|这节|那节|小章节|小节)$/);
+  if (msecName && msecName[2]) {
+    var snm = msecName[2].replace(/^(?:的|之|里|中|内)+/, '').replace(/[，,。.!！?？\s]+$/g, '').trim();
+    if (snm.length >= 2) return { kind: 'goto_section', name: snm, wantRead: secReadVerb };
+  }
 
   // 打开书 / 朗读某篇（先于搜索：“找冬令进补读给我听”是读那一篇，不是搜索）
   var mb = findBookByVoice(t);
   if (mb) return { kind: 'book', m: mb };
+
+  // 篇名没对上、但当前这一篇的小节里有同名的 → 当作打开那一小节（如“打开安祥是什么”）
+  if (/^(打开|翻开|翻到|跳到|读读|读一读|读|念一念|念|看看|看)/.test(t) && !/^(打开|翻开|翻到|跳到|读读|读一读|读|念一念|念|看看|看)(这一?章|这一?篇|这一?页)/.test(t)) {
+    var nm0 = t.replace(/^(打开|翻开|翻到|跳到|读读|读一读|读|念一念|念|看看|看)(一下|一遍)?/, '').replace(/^(?:的|之)+/, '');
+    if (nm0.length >= 2) {
+      var fsec0 = findSectionForVoice(nm0, { onlyCurrent: true, minScore: 0.9 });
+      if (fsec0 && fsec0.ok && fsec0.score >= 0.95) return { kind: 'goto_section', name: nm0, resolved: fsec0, wantRead: /^(读|念)/.test(t) || /读读|读一读|念一念/.test(t) };
+    }
+  }
 
   // 搜索
   var ms = t.match(/^(搜索|搜一下|搜一搜|搜搜|查一下|查一查|查查|查找|找一下|找一找|找找|搜|查|找)(.*)$/);
@@ -5131,8 +5424,8 @@ function assistantMatch(t, raw) {
   if (/^(回到开头|从头开始|回到第一页|第一页|回开头|回到首页|翻到第一页|回最前|翻回第一页|从头翻|回到最前面|回到开头页|翻到开头)$/.test(t)) return { kind: 'first_page' };
   var mp = t.match(/第?([0-9一二两三四五六七八九十百零〇]+)页/);
   if (mp && /(翻到|跳到|去|到|回|翻|跳)/.test(t) && !/上一页|下一页|最后一页|第一页|这一页|这页|此页|本页|那一页/.test(t)) return { kind: 'goto_page', n: cnNum(mp[1]) };
-  var mc = t.match(/第?([0-9一二两三四五六七八九十百零〇]+)(章|篇|品|节)/);
-  if (mc && (/(翻到|跳到|去|到|打开|读|看|回到|翻|跳)/.test(t) || /^第?[0-9一二两三四五六七八九十百零〇]+(章|篇|品|节)$/.test(t)) && !/(上一|下一|前一|后一|最后|第一)/.test(t) && !/(这|此|本|那)(一)?(章|篇|品|节)/.test(t)) return { kind: 'goto_chap', n: cnNum(mc[1]) };
+  var mc = t.match(/第?([0-9一二两三四五六七八九十百零〇]+)(章|篇|品)/);
+  if (mc && (/(翻到|跳到|去|到|打开|读|看|回到|翻|跳)/.test(t) || /^第?[0-9一二两三四五六七八九十百零〇]+(章|篇|品)$/.test(t)) && !/(上一|下一|前一|后一|最后|第一)/.test(t) && !/(这|此|本|那)(一)?(章|篇|品)/.test(t)) return { kind: 'goto_chap', n: cnNum(mc[1]) };
 
   // 继续上次阅读
   if (/^(继续上次阅读|继续上次读|接着上次读|上次读到哪|上次读到哪里|接着读上次的|继续上次|上次读到哪了|上次读哪了)$/.test(t)) return { kind: 'continue_read' };
@@ -5160,7 +5453,7 @@ function asstResumePausedTts(res) {
   asst.pausedTts = false;
   var k = (res && res.kind) || '';
   var okKinds = { vol_up: 1, vol_down: 1, vol_set: 1, vol_max: 1, vol_mute: 1, vol_query: 1, slower: 1, faster: 1, rate_reset: 1, rate_query: 1, font_up: 1, font_down: 1, font_reset: 1, theme: 1, sleep: 1, sleep_cancel: 1, help: 1,
-    next_page: 1, prev_page: 1, prev_chap: 1, next_chap: 1, goto_page: 1, goto_chap: 1, last_page: 1, first_page: 1,
+    next_page: 1, prev_page: 1, prev_chap: 1, next_chap: 1, goto_page: 1, goto_chap: 1, goto_section: 1, last_page: 1, first_page: 1,
     loop_on: 1, loop_off: 1, follow: 1, follow_off: 1, copy_chapter: 1, copy_named: 1, copy_section: 1, note_add: 1, diary_make: 1 };
   if (okKinds[k] && tts.active && tts.state === 'paused') { try { if (window.Android && Android.ttsResume) Android.ttsResume(); } catch (e) {} return true; }
   return false;
@@ -5267,12 +5560,44 @@ function asstRateExec(m) {
   setDefaultRate(clamp(cur + 10, -60, 60));
   return { kind: k, reply: '语速已调快：' + fmtRate(S.ttsRate), keep: true, speak: true };
 }
+function asstOpenSection(e, wantRead) {
+  // 打开篇内某一小节：跨书/跨篇自动切过去，定位到小节标题所在页并闪一下，想读就从这里开始朗读
+  var off = secHeadingOffset(e.c, e.sec);
+  var done = function () {
+    if (!cur.book || cur.bookId !== e.bookId) return;
+    var ch = clamp(e.ch, 0, cur.book.chapters.length - 1);
+    if (cur.chapter !== ch || !cur.ready) loadChapter(ch, { offset: off });
+    else { var pg = pageOfOffset(off); if (pg !== cur.page) setPage(pg, true, pg > cur.page ? 1 : -1); }
+    var el = null, wantN = chTitleNorm(e.title);
+    for (var q = 0; q < cur.blocks.length; q++) { var bl = cur.blocks[q]; if ((bl.t === 'h2' || bl.t === 'h3') && chTitleNorm(bl.x) === wantN) { el = contentEl(q); break; } }
+    if (el) {
+      el.classList.add('search-flash'); setTimeout(function () { el.classList.remove('search-flash'); }, 2600);
+      if (S.turn === 'scroll' && el.scrollIntoView) { try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (x) {} }
+    }
+    if (wantRead) { asst.pausedTts = false; if (tts.active) stopTts(); startTTS(off); }
+  };
+  if (!cur.book || cur.bookId !== e.bookId || $('reader').classList.contains('hidden')) openBook(e.bookId, false, null, done);
+  else done();
+  return '《' + (e.c.title || '') + '》的「' + e.title + '」';
+}
+function asstFindSectionHere() {
+  // 当前这一页（当前 anchor）所在的小节
+  if (!cur.book || !cur.ready) return null;
+  var c = cur.book.chapters[cur.chapter], list = secEntriesOfChapter(cur.bookId, cur.chapter, c);
+  if (!list.length) return null;
+  var bs = c._blocks || [], anchor = cur.anchor || 0, hit = null;
+  for (var i = 0; i < list.length; i++) {
+    var st = bs[list[i].sec.s] ? (bs[list[i].sec.s].s || 0) : 0;
+    if (st <= anchor + 40) hit = list[i]; else break;
+  }
+  return hit || list[0];
+}
 function assistantExec(m, raw, fromVoice) {
   var k = m.kind, inReader = !!(cur.book && cur.ready && !$('reader').classList.contains('hidden'));
   switch (k) {
     case 'help':
       openVoiceSel();
-      return { kind: k, reply: '我是如意。可以叫我“如意”再说指令：翻页、读这一章、停、大声一点、小声一点、快一点、慢一点、字大一点、打开某本书、搜索、目录、复制全篇、复制某一篇、复制某一节、记笔记、做日签、定时关闭、跟读、经典摘录，也能回答书里的问题。', keep: true, speak: true };
+      return { kind: k, reply: '我是如意。可以叫我“如意”再说指令：翻页、读这一章、停、大声一点、小声一点、快一点、慢一点、字大一点、打开某本书、打开问书、搜索、目录、复制全篇、复制某一篇、复制某一节、打开或复制篇内小节（说“打开第三节”“打开安祥是什么这一节”“复制安祥是什么这一节”）、记笔记、做日签、定时关闭、跟读、经典摘录，也能回答书里的问题。', keep: true, speak: true };
     case 'daily_open': openDaily(); return { kind: k, quiet: true };
     case 'daily_read': openDaily(); setTimeout(function () { if (!ask.speaking) dailySpeak(); }, 350); return { kind: k, quiet: true };
     case 'daily_next': if (!daily.open) openDaily(); dailyNext(); return { kind: k, quiet: true };
@@ -5393,6 +5718,28 @@ function assistantExec(m, raw, fromVoice) {
       setPage(pn - 1, true, (pn - 1) >= cur.page ? 1 : -1); toast('第 ' + pn + ' 页', 1000);
       return { kind: k, quiet: true };
     }
+    case 'goto_section': {
+      // 书架（没开书）时也可以按小节名跨书打开（如“打开观潮随笔里的云阁观潮这一节”）；按编号找当前篇小节须先开书
+      if (!inReader && (!m.name || m.here || typeof m.n === 'number')) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
+      var secHit = null, secBad = '';
+      if (m.resolved && m.resolved.ok) secHit = m.resolved.e;
+      else if (m.here) secHit = asstFindSectionHere();
+      else if (typeof m.n === 'number' && !isNaN(m.n)) {
+        var gc = cur.book.chapters[cur.chapter], ginfo = chapterSectionsOf(gc);
+        if (!ginfo.secs.length) return { kind: k, reply: '这一篇没有分小节', keep: true, speak: true };
+        var gtops = secEntriesOfChapter(cur.bookId, cur.chapter, gc).filter(function (x) { return x.top; });
+        if (!gtops.length) gtops = secEntriesOfChapter(cur.bookId, cur.chapter, gc);
+        if (!(m.n >= 1 && m.n <= gtops.length)) return { kind: k, reply: '这一篇的' + (ginfo.top === 'h2' ? '大节' : '小节') + '一共 ' + gtops.length + ' 节', keep: true, speak: true };
+        secHit = gtops[m.n - 1];
+      } else if (m.name) {
+        var fsx = findSectionForVoice(m.name, {});
+        if (fsx && fsx.ok) secHit = fsx.e; else secBad = (fsx && fsx.reply) || ('没找到「' + m.name + '」这一节');
+      }
+      if (!secHit) return { kind: k, reply: secBad || '这一篇没有分小节', keep: true, speak: true };
+      var slab = asstOpenSection(secHit, !!m.wantRead);
+      if (m.wantRead) return { kind: k, reply: '开始朗读：' + slab, keep: false, speak: false };
+      return { kind: k, reply: '已打开：' + slab, keep: false, speak: false };
+    }
     case 'goto_chap': {
       if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
       var cn = m.n, total = cur.book.chapters.length;
@@ -5473,26 +5820,18 @@ function assistantExec(m, raw, fromVoice) {
     case 'copy_section': {
       if (!inReader) return { kind: k, reply: '请先打开一本书', keep: true, speak: true };
       var cc2 = cur.book.chapters[cur.chapter];
-      var secInfo = chapterSectionsOf(cc2), pickSec = null;
-      if (typeof m.n === 'number' && !isNaN(m.n)) {
-        if (secInfo.secs.length && m.n <= secInfo.secs.length) pickSec = secInfo.secs[m.n - 1];
-        else if (secInfo.secs.length) return { kind: k, reply: '这一篇一共 ' + secInfo.secs.length + ' 节', keep: true, speak: true };
+      var secInfo = chapterSectionsOf(cc2), pickEntry = null;
+      if (m.here) pickEntry = asstFindSectionHere();
+      else if (typeof m.n === 'number' && !isNaN(m.n)) {
+        var ctops = secEntriesOfChapter(cur.bookId, cur.chapter, cc2).filter(function (x) { return x.top; });
+        if (ctops.length && m.n <= ctops.length) pickEntry = ctops[m.n - 1];
+        else if (ctops.length) return { kind: k, reply: '这一篇一共 ' + ctops.length + ' 节', keep: true, speak: true };
       } else if (m.name) {
-        var nn = chTitleNorm(m.name), nn2 = secNorm2(m.name), all = secInfo.secs.concat(secInfo.subs), pass, si, hitSec = null;
-        for (pass = 0; pass < 2 && !hitSec; pass++) {
-          for (si = 0; si < all.length; si++) {
-            var hn = chTitleNorm(all[si].title), hn2 = secNorm2(all[si].title);
-            if (!hn) continue;
-            if (pass === 0) {
-              if (hn === nn || (nn2 && hn2 && hn2 === nn2 && nn2.length >= 3)) { hitSec = all[si]; break; }
-            } else {
-              if ((nn.length >= 2 && (hn.indexOf(nn) >= 0 || nn.indexOf(hn) >= 0)) || (nn2.length >= 2 && hn2 && (hn2.indexOf(nn2) >= 0 || nn2.indexOf(hn2) >= 0))) { hitSec = all[si]; break; }
-            }
-          }
-        }
-        pickSec = hitSec;
+        var fs2 = findSectionForVoice(m.name, {});
+        if (fs2 && fs2.ok) pickEntry = fs2.e;
+        else if (fs2 && fs2.ambiguous) return { kind: k, reply: fs2.reply, keep: true, speak: true };
       }
-      if (!pickSec) {
+      if (!pickEntry) {
         if (!secInfo.secs.length) {
           var ct3 = copyChapterBody(cc2, true);
           copyOut((ct3.title ? ct3.title + '\n\n' : '') + ct3.body);
@@ -5500,9 +5839,11 @@ function assistantExec(m, raw, fromVoice) {
         }
         return { kind: k, reply: '这一篇里没找到「' + (m.name || ('第 ' + m.n + ' 节')) + '」这一节；可以说“复制第 1 节、第 2 节…”或小节标题', keep: true, speak: true };
       }
-      var stxt = chapterRangeText(cc2, pickSec.s, pickSec.e);
+      var pickSec = pickEntry.sec, pickC = pickEntry.c || cc2;
+      var stxt = chapterRangeText(pickC, pickSec.s, pickSec.e);
       copyOut(stxt);   // stxt 已含小节标题
-      return { kind: k, reply: '已复制《' + cc2.title + '》的「' + pickSec.title + '」这一节（' + stxt.length + ' 字）', keep: true, speak: true };
+      var loc2 = (pickEntry.bookId && pickEntry.bookId !== cur.bookId) ? ('《' + bookTitle(pickEntry.bookId) + '》·《' + pickC.title + '》') : ('《' + pickC.title + '》');
+      return { kind: k, reply: '已复制' + loc2 + '的「' + pickSec.title + '」这一节（' + stxt.length + ' 字）', keep: true, speak: true };
     }
     case 'where': {
       if (!inReader) return { kind: k, reply: '现在在书架，还没打开书。说“打开心经”或“读读证道歌”就可以开始。', keep: true, speak: true };
@@ -6012,8 +6353,9 @@ window.App = {
   setSleepTimer: setSleepTimer, clearSleepTimer: clearSleepTimer, cycleSleepChip: cycleSleepChip, openSleepSheet: openSleepSheet, closeSleepSheet: closeSleepSheet, sleepPick: sleepPick, setFollowSec: setFollowSec, toggleFollowChip: toggleFollowChip,
   setLang: setLang, _langState: function () { var cur = langCur(); return { lang: cur, langs: LANGS.map(function (l) { return { id: l.id, name: l.name, ready: !!l.ready }; }) }; },
   toggleFold: toggleFold, setFoldDefault: setFoldDefault,
-  setAnWake: setAnWake, toggleAnOnline: toggleAnOnline,
+  setAnWake: setAnWake, toggleAnOnline: toggleAnOnline, setAsrLang: setAsrLang,
   _wakeState: function () { return { on: !!(S && S.wakeOn !== false), online: !!(S && S.anOnline), active: !!wake.active, fg: appFg, lastHit: wake.lastHit, open: !!asst.open, listening: !!asst.listening, wakePending: !!asst.wakeListenPending }; },
+  _asrState: function () { return { lang: S ? S.asrLang : '', active: (document.querySelector('#asrLangRow .active') || {}).textContent || '' }; },
   _wakeKick: function () { wake.retryAt = 0; wake.active = false; try { syncWake(); } catch (e) {} return !!wake.active; },
   _wakeTick: wakeTick,
   _wakeWant: function () { try { return wakeWant(); } catch (e) { return 'ERR:' + e; } },
@@ -6061,7 +6403,8 @@ window.App = {
   // 原音
   audioPlay: audioPlay, audioToggle: audioToggle, audioStop: audioStop, toggleAudioLoop: toggleAudioLoop, minAudioBar: minAudioBar, restoreAudioBar: restoreAudioBar,
   // 更新
-  checkUpdate: checkUpdate,
+  checkUpdate: checkUpdate, forceUpdateGo: forceUpdateGo,
+  _forceUpdState: function () { var b = $('forceUpd'); return { visible: !!(b && !b.classList.contains('hidden')), info: forceUpdInfo, saved: loadJSON(FORCE_UPD_KEY, null), cur: curVerCode() }; },
   // 朗读
   toggleTts: toggleTts, ttsToggle: ttsToggle, stopTts: stopTts, ttsPrev: ttsPrev, ttsNext: ttsNext, minTtsBar: minTtsBar, restoreTtsBar: restoreTtsBar, onTtsRateInput: onTtsRateInput, onTtsRateChange: onTtsRateChange,
   // 系统

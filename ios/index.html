@@ -247,7 +247,14 @@
           <button class="seg" id="wakeOnBtn" data-wake="on" onclick="App.setAnWake(true)">用 App 时喊“如意”唤醒：开</button>
           <button class="seg" id="wakeOffBtn" data-wake="off" onclick="App.setAnWake(false)">关</button>
         </div>
-        <div class="set-note" style="margin-top:8px">开着时：在用 App 时直接说“如意”（例如“如意，声音调大一点”“如意，复制全篇”“如意，打开心经”）就能唤醒如意，不用先点麦克风；只说“如意”会应一声“如意在，请说”，然后接着说指令。点开语音助手或顶栏小麦克风也会直接开始听。</div>
+        <div class="set-note" style="margin-top:8px">开着时：在用 App 时直接说“如意”（例如“如意，声音调大一点”“如意，复制全篇”“如意，打开心经”）就能唤醒如意，不用先点麦克风；只说“如意”会应一声“如意在，请说”，然后接着说指令。点开语音助手或顶栏小麦克风也会直接开始听。<br>听不准的口音也尽量认：唤醒词“如意”近音字（如一 / 如已 / 卢意 / 鱼意…）都算；指令按读音容错，比如“福至全篇”→“复制全篇”、“夏一夜”→“下一页”。</div>
+        <div class="set-label" style="margin-top:12px">识别语言 / 方言（带口音的普通话请用「普通话」）</div>
+        <div class="seg-row" id="asrLangRow">
+          <button class="seg" data-asr="zh-CN" onclick="App.setAsrLang('zh-CN')">普通话（默认）</button>
+          <button class="seg" data-asr="yue-Hant-HK" onclick="App.setAsrLang('yue-Hant-HK')">粤语</button>
+          <button class="seg" data-asr="zh-TW" onclick="App.setAsrLang('zh-TW')">台湾国语</button>
+        </div>
+        <div class="set-note">带口音的普通话请保持「普通话」：如意会把听错的字按读音猜回来（声母 l/n/r 混、平翘舌、前后鼻音都做了容错）。「粤语 / 台湾国语」用手机自带语音识别引擎的对应语言，是否支持取决于手机（不支持时会自动换回普通话并提示）。方言模式下说普通话指令（如“如意，下一页”）通常也能识别执行。</div>
         <div class="seg-row" style="margin-top:10px">
           <button class="seg" id="anOnlineBtn" onclick="App.toggleAnOnline()">如意长期在线（息屏/后台也待命）：关</button>
         </div>
@@ -282,7 +289,7 @@
         </div>
       </div>
       <div class="set-group">
-        <div class="set-row"><span class="set-label">版本与更新</span><span class="set-val" id="verVal">v1.11.11</span></div>
+        <div class="set-row"><span class="set-label">版本与更新</span><span class="set-val" id="verVal">v1.11.15</span></div>
         <div class="seg-row">
           <button class="seg" onclick="App.checkUpdate(true)">检查更新</button>
         </div>
@@ -339,7 +346,7 @@
           <div class="dp-hint">右侧空白处可上下滑动页面</div>
         </div>
         <div class="drow"><span class="dlabel">位置</span><div class="dsegs" id="diaryAlignH"><button class="dseg" data-v="left" onclick="App.diarySet('alignH','left')">左</button><button class="dseg" data-v="center" onclick="App.diarySet('alignH','center')">中</button><button class="dseg" data-v="right" onclick="App.diarySet('alignH','right')">右</button></div><div class="dsegs" style="margin-left:10px" id="diaryAlignV"><button class="dseg" data-v="top" onclick="App.diarySet('alignV','top')">上</button><button class="dseg" data-v="mid" onclick="App.diarySet('alignV','mid')">中</button><button class="dseg" data-v="bottom" onclick="App.diarySet('alignV','bottom')">下</button></div></div>
-        <div class="drow"><span class="dlabel">叠加图</span><select id="diaryOverlay" class="dselect" onchange="App.diaryOverlay(this.value)"></select><span class="dlabel" style="margin-left:8px">透明度</span><input id="diaryOpacity" class="slider" type="range" min="0" max="100" step="5" value="60" oninput="App.diarySet('opacity',this.value)"><span class="dval" id="diaryOpacityVal">60%</span></div>
+        <div class="drow"><span class="dlabel">叠加图</span><select id="diaryOverlay" class="dselect" onchange="App.diaryOverlay(this.value)"></select><button class="dbtn ghost" id="diaryPickBtn" onclick="App.diaryPickPhoto()">从相册选图…</button><span class="dlabel" style="margin-left:8px">透明度</span><input id="diaryOpacity" class="slider" type="range" min="0" max="100" step="5" value="60" oninput="App.diarySet('opacity',this.value)"><span class="dval" id="diaryOpacityVal">60%</span></div>
         <div class="drow dcol"><span class="dlabel">摘录文字（可修改，最多 220 字）</span><textarea id="diaryText" class="dtextarea" rows="2" oninput="App.diarySet('text',this.value)"></textarea></div>
         <div class="drow"><span class="dlabel">出处</span><span id="diarySrcLabel" class="dsrc"></span></div>
       </div>
@@ -357,11 +364,11 @@
       <div class="modal-title">关于</div>
             <div class="about-text">
         <div class="about-h">安祥禅 · 电子书</div>
-        <div class="about-ver">版本 1.11.11 &nbsp;·&nbsp; 15 部 / 1919 篇（品）&nbsp;·&nbsp; 全文已内置，阅读无需联网</div>
-        <p class="about-lead">本应用收录耕云导师讲词、文集、安祥禅的入门与深造方法、禅宗要典及《杂阿含经》共 15 部，全部内容已内置在安装包中，离线也能读。书中的高亮、划线、笔记、标签与阅读进度均保存在本机。</p>
+        <div class="about-ver">版本 1.11.15 &nbsp;·&nbsp; 14 部 / 1874 篇（品）&nbsp;·&nbsp; 全文已内置，阅读无需联网</div>
+        <p class="about-lead">本应用收录耕云导师讲词、文集、禅宗要典及《杂阿含经》共 14 部，全部内容已内置在安装包中，离线也能读。书中的高亮、划线、笔记、标签与阅读进度均保存在本机。</p>
 
         <div class="about-sec">一、内容目录</div>
-        <div class="about-cnt">共 15 部 · 1919 篇（品）</div>
+        <div class="about-cnt">共 14 部 · 1874 篇（品）</div>
         <div class="about-grp">安祥禅 · 耕云导师讲词<span>3 部 · 44 篇</span></div>
       <ul class="about-bk">
         <li><span>安祥禅·第一集</span><em>12 篇</em></li>
@@ -374,10 +381,6 @@
         <li><span>耕云解惑录（第一集 · 第二集）</span><em>21 篇</em></li>
         <li><span>爱的人生</span><em>9 篇</em></li>
         <li><span>耕云书笺</span><em>46 篇</em></li>
-      </ul>
-        <div class="about-grp">安祥禅的入门与深造方法<span>1 部 · 45 篇</span></div>
-      <ul class="about-bk">
-        <li><span>安祥禅实修心要</span><em>45 篇</em></li>
       </ul>
         <div class="about-grp">经论 · 禅宗要典<span>7 部 · 1547 篇（经）</span></div>
       <ul class="about-bk">
@@ -404,16 +407,16 @@
         <div class="about-sec">三、使用要点</div>
         <ul class="about-tips">
           <li>「☀ 经典摘录」：每天早 7:00、午 12:00、晚 19:00 各推送一条经典法语到手机通知栏（本地定时，不联网、不耗流量；点通知直接打开那一句，可听、可复制、做成日签、看原文）；3410 条轮换；书架顶部「经典摘录」按钮随时打开，页下方「⏰ 每日三次推送」可开关、改时间、发测试通知。</li>
-          <li>「🎤 语音助手」：入口在书架「语音助手」和阅读页顶栏的小麦克风；点一下直接说（应用内实时听写，不跳系统界面，说完自动执行，可选「连续听」接着说下一条）：翻页（“下一页 / 上一页”）、朗读（“读这一章 / 停 / 继续 / 下一句”）、音量（“大声一点 / 小声一点 / 音量调到 80 / 静音”）、语速（“快一点 / 慢一点”）、字号与主题（“字大一点 / 夜间模式”）、开书（“打开心经 / 读金刚经 / 播放大悲咒原音”）、搜索、目录、记笔记、做日签、定时关闭（点一下可选 10–180 分钟）、跟读；也能直接问书里的问题。按句选段复制：“① 起点 / ② 终点”旁的 🎤 也是应用内直接说，说完自动填进输入框（也可直接打字），语音的同音字（如“安详之美”→“安祥之美”）会按读音自动对上书里的原字，点「开始选中并复制」；只记得开头时，翻到要停的那一页说“到这里”即可选到本页末尾，面板右上角「收起」可先最小化去翻页，起点（说的或打的）都会记住。说错了没关系，带不带“请 / 帮我 / 吧”都能听懂。</li>
+          <li>「🎤 语音助手」：入口在书架「语音助手」和阅读页顶栏的小麦克风；点一下直接说（应用内实时听写，不跳系统界面，说完自动执行，可选「连续听」接着说下一条）：翻页（“下一页 / 上一页”）、朗读（“读这一章 / 停 / 继续 / 下一句”）、音量（“大声一点 / 小声一点 / 音量调到 80 / 静音”）、语速（“快一点 / 慢一点”）、字号与主题（“字大一点 / 夜间模式”）、开书（“打开心经 / 读金刚经 / 播放大悲咒原音”）、搜索、目录、记笔记、做日签、定时关闭（点一下可选 10–180 分钟）、跟读、打开问书（说“打开问书”或点面板上的「打开问书」）；也能直接问书里的问题。按句选段复制：“① 起点 / ② 终点”旁的 🎤 也是应用内直接说，说完自动填进输入框（也可直接打字），语音的同音字（如“安详之美”→“安祥之美”）会按读音自动对上书里的原字，点「开始选中并复制」；只记得开头时，翻到要停的那一页说“到这里”即可选到本页末尾，面板右上角「收起」可先最小化去翻页，起点（说的或打的）都会记住。说错了没关系，带不带“请 / 帮我 / 吧”都能听懂。</li>
           <li>「📖 问书（离线）」：对着手机问“妄念很多怎么办 / 什么叫保任 / 脾气大怎么对治”，或点问书面板里的常见问题，会从全书的问答与原文中离线找出最贴近的几段，用书里的原话回答并标明出处；点「🔊 听答案」用系统语音念出来，点「看原文」直接跳到原文并选中。全部在本机完成，不联网、不花钱。</li>
           <li>听经助手：朗读条上有「跟读模式」（读一句停 3～4 秒等你跟读，再读下一句；语音说“读一句停三秒我跟读”可自定义秒数）与「定时关闭」（点一下弹出选择：10 / 15 / 30 / 45 / 60 / 90 / 120 / 180 分钟任选，或取消定时；也可直接说“30分钟后停”），到点自动暂停朗读；朗读中调语速（朗读条滑块或说“快一点 / 慢一点”）立即生效，从当前这句起按新语速重读。</li>
           <li>《杂阿含经》（50 卷 1356 经，大正藏校订原文＋悟慈法师白话）：每经先显示原文，原文下方有「展开白话译文」按钮，点开看白话（先列「本经叙述」提要，再列译文），点「收起白话译文」折回；有校勘记的 12 经在原文后以小字注出，经号与来源标在卷名下方；可在「阅读设置 → 白话译文」选择默认折叠（先读原文）或默认展开；朗读、选段只作用于当前显示的文字（折叠时读原文，展开后连白话一起读）。</li>
       <li>「繁體中文」：阅读设置 →「语言 / Language」里选「繁體中文」，界面、书架、正文、目录、搜索、经典摘录、关于页全部转成标准繁体（只转字形、不改用词）；搜索与语音输入会自动转回简体再匹配原文；复制出去的文字也是繁体；切回「简体中文」同样一键切换。</li>
-      <li>「语音助手 · 如意」：给语音助手起了名字叫“如意”。用 App 时直接说“如意，声音调大一点”“如意，复制全篇”“如意，打开心经”就能唤醒并执行，也可以只喊“如意”等她应一声“如意在，请说”再接着说指令（设置 →「语音助手『如意』」可关掉或保持开启）；“如意长期在线”打开后，退出 App、锁屏息屏也继续待命（通知栏会常驻「如意待命中」，会更耗电，可随时关闭）。点书架「语音助手」或阅读页顶栏小麦克风，面板打开的同时直接开始听，不用再点圆形麦克风；<b>持续聆听</b>：说完一句自动接着听下一句，可以一直说下去（朗读中也能直接插话，听到的不是指令就安静忽略、不打断朗读），只有点一下麦克风（■ 停）或关闭面板才停止。<br>「小 Agent」：能听上下文——记得当前读到哪本哪篇哪页、刚才读的是哪一篇，会说“我刚才说到哪了”“这一篇多少页”“再读一遍刚才那篇”；<b>多步指令</b>会拆开依次做，如“读读心经，然后慢一点，三十分钟后停”“打开观潮随笔，找冬令进补读给我听”；带篇名的说法都能认（读读 / 读一读 / 念一念 / 听听 / 打开 + 篇名，字听错了按读音猜），同名的篇有好几处时会先问“要哪一篇？第 1 个还是第 2 个？”；实在没听清会猜一个最像的篇名问“你是想读《X》吗？说‘对’就开始”。<b>用完即收</b>：指令执行完（翻页、打开某篇、复制、记笔记等）面板会自动收起，想再下指令喊一声“如意”就重新展开；只有需要你接着回答（问你要哪一篇、确认“对/不”）时面板才留着。<b>息屏也能喊如意</b>：朗读时自动守着麦克风（通知栏显示「朗读中 · 如意待命中」），锁屏/黑屏下喊“如意，下一页”“如意，停”“如意，读读证道歌”都能应；篇名听岔了会按读音猜（把“义犬”听成“一拳”也能认出《义 犬》）；说“打开某一篇文章”会先反问要哪一篇，答篇名或“第几篇”即可。</li>
+      <li>「语音助手 · 如意」：给语音助手起了名字叫“如意”。用 App 时直接说“如意，声音调大一点”“如意，复制全篇”“如意，打开心经”就能唤醒并执行，也可以只喊“如意”等她应一声“如意在，请说”再接着说指令（设置 →「语音助手『如意』」可关掉或保持开启）；“如意长期在线”打开后，退出 App、锁屏息屏也继续待命（通知栏会常驻「如意待命中」，会更耗电，可随时关闭）。点书架「语音助手」或阅读页顶栏小麦克风，面板打开的同时直接开始听，不用再点圆形麦克风；<b>持续聆听</b>：说完一句自动接着听下一句，可以一直说下去（朗读中也能直接插话，听到的不是指令就安静忽略、不打断朗读），只有点一下麦克风（■ 停）或关闭面板才停止。<br>「小 Agent」：能听上下文——记得当前读到哪本哪篇哪页、刚才读的是哪一篇，会说“我刚才说到哪了”“这一篇多少页”“再读一遍刚才那篇”；<b>多步指令</b>会拆开依次做，如“读读心经，然后慢一点，三十分钟后停”“打开观潮随笔，找冬令进补读给我听”；带篇名的说法都能认（读读 / 读一读 / 念一念 / 听听 / 打开 + 篇名，字听错了按读音猜），同名的篇有好几处时会先问“要哪一篇？第 1 个还是第 2 个？”；实在没听清会猜一个最像的篇名问“你是想读《X》吗？说‘对’就开始”。<b>用完即收</b>：指令执行完（翻页、打开某篇、复制、记笔记等）面板会自动收起，想再下指令喊一声“如意”就重新展开；只有需要你接着回答（问你要哪一篇、确认“对/不”）时面板才留着。<b>息屏也能喊如意</b>：朗读时自动守着麦克风（通知栏显示「朗读中 · 如意待命中」），锁屏/黑屏下喊“如意，下一页”“如意，停”“如意，读读证道歌”都能应；篇名听岔了会按读音猜（把“义犬”听成“一拳”也能认出《义 犬》）；说“打开某一篇文章”会先反问要哪一篇，答篇名或“第几篇”即可；说“打开问书 / 问书”可直接打开离线问书页面（也可点面板上的「打开问书」）。<br><b>方言 / 口音</b>：设置 →「语音助手『如意』」里可选识别语言（普通话 / 粤语 / 台湾国语，手机不支持会自动换回普通话）；带口音的普通话请用「普通话」，唤醒词与指令都按读音容错（如一 / 如已 / 卢意 / 鱼意 / ruyi 都能唤醒；“福至全篇”当“复制全篇”、“夏一夜”当“下一页”）。<b>篇内小节</b>：说“打开第三节”“打开安祥是什么这一节”（字听错按读音猜）可直接跳到那一节；说“复制这一节”“复制安祥是什么这一节”复制篇内某一小节，跨篇、跨书的小节也能找。</li>
       <li>语音复制：“如意，复制全篇 / 复制这一篇 / 复制整篇”复制当前这一篇全文；“如意，复制冬令进补全篇 / 冬令进补全文 / 复制《心经》/ 复制第八篇”复制指定的一篇（如《观潮随笔》里的小篇幅，说篇名或第几篇即可）；“如意，复制第一节 / 复制《安祥是什么》这一节”复制当前这一篇里的某一个小节（按篇内小标题分段）。</li>
       <li>书架顶部与阅读界面都有「搜索」，可按书名、篇名或正文检索全书，点结果直接跳到对应段落并标出所在段（命中折叠译文里的句子会自动展开译文）。</li>
-          <li>长按选中文字，可高亮、划线、写笔记、加标签、复制、生成「安祥禅日签」或从那句话开始朗读；拖选时工具条会自动隐藏、手柄拖到页面底部时工具条自动挪到上方，不挡光标；拖到本页最后一个字不会自动乱翻页，点工具条里的「下一页 ▸」才翻到下一页（一次只翻一页，并在下一页开头保留约十来个字、带可拖动手柄），翻页时工具条始终保留。</li>
-          <li>「安祥禅日签」：6 套模板（横版：顶栏墨绿、暖金顶带、素白细线、青岚、暖杏；竖版：朱砂侧栏），可调字体（宋体/楷体/黑体）、字号、文字位置，竖版模板可调「每列字数」；文字、背景、色块颜色都可以改，点色块打开取色器（左侧色相、中间选深浅浓淡、底部调明度，取色器右侧留白处可上下滑动页面），也支持「还原默认」回到内置配色；可从相册选图或选水墨素材作叠加图并调透明度（文字显示在图片上层）；叠加图与透明度会自动记住，下次沿用；每张自动加随机纸纹，同一模板同一句话每次生成的文件也各不相同。可保存到相册或直接分享给微信/QQ 好友、QQ 群。</li>
+          <li>长按选中文字，可高亮、划线、写笔记、加标签、复制、生成「安祥禅日签」或从那句话开始朗读；长按选中后会自动换成带两个圆形手柄的绿色选区（不再用容易乱跳的系统手柄，拖到页末光标也不再跳到页顶）；拖选时工具条会自动隐藏、手柄拖到页面底部时工具条自动挪到上方，不挡光标；拖到本页最后一个字不会自动乱翻页，点工具条里的「下一页 ▸」才翻到下一页（一次只翻一页，并在下一页开头保留约十来个字、带可拖动手柄），翻页时工具条与手柄始终保留；翻页改用逐页重绘，不再出现旧页文字叠在新页上的错乱。</li>
+          <li>「安祥禅日签」：6 套模板（横版：顶栏墨绿、暖金顶带、素白细线、青岚、暖杏；竖版：朱砂侧栏），可调字体（宋体/楷体/黑体）、字号、文字位置，竖版模板可调「每列字数」；文字、背景、色块颜色都可以改，点色块打开取色器（左侧色相、中间选深浅浓淡、底部调明度，取色器右侧留白处可上下滑动页面），也支持「还原默认」回到内置配色；叠加图可选水墨素材，也可点「从相册选图…」从手机相册挑一张照片作叠加图（以后想换图随时再点一次「从相册选图…」），并可调透明度（文字显示在图片上层）；叠加图与透明度会自动记住，下次沿用；每张自动加随机纸纹，同一模板同一句话每次生成的文件也各不相同。可保存到相册或直接分享给微信/QQ 好友、QQ 群。</li>
           <li>朗读可在「设置 → 朗读声音」里选择手机系统语音（默认，离线可用）或云扬声（云扬原声，需联网；断网时自动改用系统语音）；支持锁屏/黑屏后继续朗读，并在通知栏、锁屏界面控制。语速可在朗读条上随时调整；朗读条上还可切换「读完续下一篇」与「单篇循环」；点朗读条上的「▾」可把播放器收起为右下角小按钮，朗读不中断。</li>
           <li>《大悲咒》《心经》内置耕云导师原音：《大悲咒》（超慢教学版，约 3 分 17 秒）与《心经》（约 1 分 37 秒）；可在章节顶部卡片或底部播放条播放，锁屏后也可继续听；播放条上可切换「循环播放 / 单次播放」，也可用「▾」收起。</li>
           <li>可在设置中切换宋体/楷体（内置「霞鹜文楷」）/黑体，调整字号、行距、亮度、主题与背景图（默认自带水墨青石背景图，可更换或移除）；自动记住每本书上次读到的位置。</li>
@@ -422,7 +425,7 @@
         <div class="about-sec">四、声明</div>
         <p>本应用内容仅作学习交流，禁止商用。书籍文字整理自公开流通版本，若有错漏，欢迎通过公众号指正。</p>
 
-        <div class="about-dim">安祥禅 · 电子书 &nbsp;v1.11.11</div>
+        <div class="about-dim">安祥禅 · 电子书 &nbsp;v1.11.15</div>
       </div>
       <div class="modal-actions"><button class="mbtn primary" onclick="App.closeAbout()">知道了</button></div>
     </div>
@@ -457,12 +460,13 @@
             <span class="vasst-ico">🎤</span>
           </button>
           <div id="asstLive" class="vasst-live">正在听…直接说就行（说完自动接着听）</div>
-          <div id="asstHint" class="vasst-hint">可以直接说：读读证道歌 · 慢一点 · 下一页 · 复制义犬全文 · 打开某一篇文章 · 我刚才说到哪了</div>
+          <div id="asstHint" class="vasst-hint">可以直接说：读读证道歌 · 慢一点 · 上一页 / 下一页 · 打开问书 · 复制义犬全文 · 打开某一篇文章 · 我刚才说到哪了</div>
         </div>
         <div id="asstLast" class="vasst-last hidden"></div>
         <div class="asst-chips vasst-chips">
           <button class="asst-chip" onclick="App.assistantChip('上一页')">上一页</button>
           <button class="asst-chip" onclick="App.assistantChip('下一页')">下一页</button>
+          <button class="asst-chip" onclick="App.assistantChip('打开问书')">打开问书</button>
           <button class="asst-chip" onclick="App.assistantChip('读这一章')">读这一章</button>
           <button class="asst-chip" onclick="App.assistantChip('复制全篇')">复制全篇</button>
           <button class="asst-chip" onclick="App.assistantChip('停')">停</button>
@@ -598,6 +602,18 @@
       </div>
       <button id="sleepCancelBtn" class="sleep-cancel hidden" onclick="App.sleepPick(0)">取消定时</button>
       <div class="sleep-note">到点自动暂停朗读，进度会保留；也可以对语音助手说“45分钟后停”“1小时后停”。</div>
+    </div>
+  </div>
+
+  <div id="forceUpd" class="force-upd hidden">
+    <div class="fu-box">
+      <div class="fu-badge">必须更新</div>
+      <div class="fu-title">请更新到最新版</div>
+      <div class="fu-ver" id="fuVer"></div>
+      <div class="fu-desc">当前版本已停止使用，必须更新到最新版才能继续使用。新版会自动下载并打开安装界面，更新不会丢失书签、笔记和阅读进度。</div>
+      <div class="fu-notes" id="fuNotes"></div>
+      <button id="fuBtn" class="fu-btn" onclick="App.forceUpdateGo()">立即更新</button>
+      <div class="fu-tip" id="fuTip">点上方按钮会自动下载新版并打开安装界面，无需自己找安装包</div>
     </div>
   </div>
 

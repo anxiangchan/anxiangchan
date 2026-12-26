@@ -104,11 +104,12 @@ input, textarea { font-family: inherit; }
 .tb-tts.on { background: #C25E3A; }
 
 #pageArea { position: relative; z-index: 10; flex: 1; overflow: hidden; padding: 8px 20px 10px; }
-/* 裁剪框不参与平移：只把当前页以外的列裁掉（直接给被 translate3d 平移的 #content 加 overflow:hidden 会让远页整页空白） */
+/* 裁剪框不参与平移：只把当前页以外的列裁掉；页面用 left 平移（不用 transform / will-change：
+   整章是一条很宽的大合成层，Android WebView 翻页时会出现旧页残影、文字重叠错乱） */
 #pageClip { position: absolute; left: 20px; top: 8px; right: 20px; bottom: 10px; overflow: hidden; z-index: 1; }
 #pageArea.scrollmode #pageClip { position: static; overflow: visible; }
-#content { position: relative; box-sizing: border-box; color: var(--ink); transform-origin: 0 0; will-change: transform, opacity; -webkit-user-select: text; user-select: text; font-family: var(--reader-font, "Noto Serif CJK SC","Source Han Serif SC","Songti SC",serif); font-size: var(--reader-size, 20px); line-height: var(--reader-lh, 1.8); letter-spacing: .02em; text-align: justify; word-break: break-word; }
-#content.scrollmode { column-width: auto !important; column-count: auto !important; height: auto !important; width: auto !important; transform: none !important; }
+#content { position: relative; left: 0; box-sizing: border-box; color: var(--ink); -webkit-user-select: text; user-select: text; font-family: var(--reader-font, "Noto Serif CJK SC","Source Han Serif SC","Songti SC",serif); font-size: var(--reader-size, 20px); line-height: var(--reader-lh, 1.8); letter-spacing: .02em; text-align: justify; word-break: break-word; }
+#content.scrollmode { column-width: auto !important; column-count: auto !important; height: auto !important; width: auto !important; transform: none !important; left: 0 !important; }
 #pageArea.scrollmode { overflow-y: auto; -webkit-overflow-scrolling: touch; }
 #pageArea.scrollmode .tap-zone { display: none; }
 
@@ -704,6 +705,21 @@ body[data-theme="night"] .vsel-input.listening { background: rgba(217,72,47,.18)
 body[data-theme="night"] .shelf-tools { background: linear-gradient(180deg, rgba(255,255,255,.08), rgba(255,255,255,.03)); border-color: rgba(255,255,255,.12); box-shadow: 0 8px 22px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.08); }
 body[data-theme="night"] .shelf-tools .tool-btn:active { background: rgba(255,255,255,.10); }
 body[data-theme="white"] .shelf-tools { background: linear-gradient(180deg, rgba(255,255,255,.62), rgba(255,255,255,.36)); border-color: rgba(255,255,255,.85); }
+
+
+/* ===== 强制更新遮罩（全屏拦截，不可关闭） ===== */
+.force-upd { position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 99999; background: rgba(12,22,16,.84); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 22px; }
+.force-upd.hidden { display: none !important; }
+.fu-box { width: 100%; max-width: 360px; max-height: 86vh; overflow-y: auto; background: var(--card, #fff); color: var(--ink, #1d2b22); border-radius: 18px; padding: 22px 20px 18px; box-shadow: 0 18px 50px rgba(0,0,0,.35); text-align: center; }
+.fu-badge { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: .08em; color: #b3261e; background: rgba(179,38,30,.1); border: 1px solid rgba(179,38,30,.25); border-radius: 999px; padding: 2px 10px; margin-bottom: 10px; }
+.fu-title { font-size: 20px; font-weight: 800; margin: 2px 0 4px; }
+.fu-ver { font-size: 13.5px; color: var(--ink2, #55665c); margin-bottom: 10px; }
+.fu-desc { font-size: 14px; line-height: 1.7; text-align: left; margin-bottom: 10px; }
+.fu-notes { font-size: 12.5px; line-height: 1.65; color: var(--ink2, #55665c); text-align: left; background: var(--card2, #f4f6f4); border-radius: 10px; padding: 9px 11px; margin-bottom: 14px; white-space: pre-wrap; word-break: break-word; max-height: 150px; overflow-y: auto; }
+.fu-notes:empty { display: none; }
+.fu-btn { width: 100%; height: 46px; border: none; border-radius: 12px; background: var(--accent, #2f6b4f); color: var(--accent-ink, #fff); font-size: 16px; font-weight: 700; font-family: inherit; -webkit-tap-highlight-color: transparent; }
+.fu-btn:active { opacity: .86; }
+.fu-tip { font-size: 11.5px; color: var(--ink2, #55665c); margin-top: 9px; line-height: 1.6; }
 
 /* ===== 网页版 / iPhone·iPad（添加到主屏幕）安全区适配 ===== */
 @supports (padding: env(safe-area-inset-bottom)) {
